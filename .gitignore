@@ -10,6 +10,10 @@ coverage.*
 .env.*
 !.env.example
 
+# local agent instructions, intentionally not versioned
+/AGENTS.md
+/CLAUDE.md
+
 # editor and OS noise
 .DS_Store
 .idea/

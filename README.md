@@ -46,9 +46,12 @@ These rules are executable: `go test ./internal/archtest`.
 ## Rules for humans and agents
 
 `docs/rules.md` is the normative rulebook: numbered rules, each with the gate
-that enforces it. `AGENTS.md` is the binding contract for AI coding agents.
-`make verify` runs build, vet, gofmt, tests, and the rule checker; it is the
-only definition of green.
+that enforces it. `make verify` runs build, vet, gofmt, tests, and the rule
+checker; it is the only definition of green.
+
+Agent-specific instructions are kept out of this repository. A local,
+unversioned agent contract may add stricter rules on top of the rulebook; it
+must never weaken one.
 
 ## Module map
 
