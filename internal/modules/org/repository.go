@@ -69,9 +69,9 @@ func (r *Repository) UpdateCompany(ctx context.Context, q postgres.Querier, comp
 		update org.company
 		   set code = $2, name = $3, version = version + 1
 		 where id = $1 and version = $4
-		returning version`,
+		returning version, created_at`,
 		company.ID, company.Code, company.Name, company.Version,
-	).Scan(&company.Version)
+	).Scan(&company.Version, &company.CreatedAt)
 	if postgres.IsNoRows(err) {
 		return ErrVersionConflict
 	}

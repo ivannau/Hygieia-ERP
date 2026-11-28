@@ -5,6 +5,7 @@ package app
 
 import (
 	"github.com/ivannau/hygieia-erp/contracts"
+	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
 	"github.com/ivannau/hygieia-erp/internal/modules/billing"
 	"github.com/ivannau/hygieia-erp/internal/modules/chargecapture"
 	"github.com/ivannau/hygieia-erp/internal/modules/inventory"
@@ -12,15 +13,30 @@ import (
 	"github.com/ivannau/hygieia-erp/internal/modules/org"
 	"github.com/ivannau/hygieia-erp/internal/modules/party"
 	"github.com/ivannau/hygieia-erp/internal/modules/pricing"
+	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
 )
+
+// Deps carries the infrastructure modules need. A nil Querier builds the
+// catalog without HTTP routes, which is what the migration planner needs.
+type Deps struct {
+	Querier postgres.Querier
+	Tx      *postgres.TxManager
+	IDs     ids.Generator
+}
 
 // Modules returns every compiled-in module. The order here is irrelevant: the
 // registry sorts by Requires and rejects cycles, missing dependencies, shared
 // schemas, and duplicate permissions.
-func Modules() []contracts.Module {
+func Modules(deps Deps) []contracts.Module {
+	orgModule := org.New()
+	partyModule := party.New()
+	if deps.Querier != nil {
+		orgModule = orgModule.WithHandlers(org.Deps{Querier: deps.Querier, Tx: deps.Tx, IDs: deps.IDs})
+		partyModule = partyModule.WithHandlers(party.Deps{Querier: deps.Querier, Tx: deps.Tx, IDs: deps.IDs})
+	}
 	return []contracts.Module{
-		org.New(),
-		party.New(),
+		orgModule,
+		partyModule,
 		pricing.New(),
 		chargecapture.New(),
 		inventory.New(),

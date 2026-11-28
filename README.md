@@ -100,19 +100,29 @@ there are marked `[planned]` until implemented.
 
 ```sh
 make verify                   # build, vet, gofmt, tests, rule checker, TLA+ models
-go run ./cmd/erp-api          # serves /healthz and /readyz on :8080
+DATABASE_URL='postgres://erp:erp@127.0.0.1:5552/erp?sslmode=disable' \
+  go run ./cmd/erp-api        # serves /healthz and /readyz on :8080
 go run ./cmd/erp-migrate -list
 ```
+
+`erp-api` needs `DATABASE_URL`; `/readyz` reports the database it is connected to.
+Until `erp-migrate -apply` gains a store, apply `internal/modules/*/migrations/*.up.sql`
+with `psql`.
 
 Development requests carry identity through headers while no OIDC verifier is
 wired: `X-Dev-Subject`, `X-Dev-Roles`, `X-Dev-Company`, `X-Dev-Facility`.
 
 ## Status
 
-Skeleton: validated module graph, HTTP shell with the permission gate, migration
-planner, and the money/temporal primitives. **No database adapter yet**, so
-nothing is persisted; `erp-migrate -apply` refuses to run until the PostgreSQL
-store exists.
+The module graph, HTTP shell with the permission gate, migration planner, and
+money/temporal primitives are in place. A PostgreSQL adapter (pool, transaction
+manager, error mapping, retry of serialization failures) backs the `org` and
+`party` repositories, whose company and party endpoints persist with optimistic
+concurrency and `ETag`/`If-Match`. Handler and repository tests run in
+`make verify`; repository integration tests need a database.
+
+`erp-migrate -apply` still refuses because the migration store is not
+implemented.
 
 ## Decisions
 

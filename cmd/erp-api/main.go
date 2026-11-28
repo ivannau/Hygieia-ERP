@@ -13,10 +13,12 @@ import (
 
 	"github.com/ivannau/hygieia-erp/internal/app"
 	"github.com/ivannau/hygieia-erp/internal/kernel/config"
+	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
 	"github.com/ivannau/hygieia-erp/internal/kernel/registry"
 	"github.com/ivannau/hygieia-erp/internal/platform/httpapi"
 	"github.com/ivannau/hygieia-erp/internal/platform/obs"
 	"github.com/ivannau/hygieia-erp/internal/platform/policy"
+	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
 )
 
 func main() {
@@ -36,13 +38,27 @@ func run() error {
 	}
 	logger.Warn("policy decider is AllowAll; every declared permission is granted")
 
-	modules, err := registry.New(app.Modules())
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	dsn, err := cfg.Required("DATABASE_URL")
+	if err != nil {
+		return err
+	}
+	pool, err := postgres.Open(ctx, dsn)
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer pool.Close()
+
+	modules, err := registry.New(app.Modules(app.Deps{
+		Querier: pool.Querier(),
+		Tx:      postgres.NewTxManager(pool),
+		IDs:     ids.New(),
+	}))
 	if err != nil {
 		return fmt.Errorf("module graph: %w", err)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	if err := modules.Start(ctx); err != nil {
 		return fmt.Errorf("start modules: %w", err)
@@ -61,6 +77,7 @@ func run() error {
 		Registry: modules,
 		Policy:   policy.AllowAll{},
 		DevMode:  devMode,
+		Ready:    pool.Ping,
 	})
 
 	errCh := make(chan error, 1)

@@ -28,7 +28,7 @@ func run() error {
 	cfg := config.Load(os.Environ())
 	logger := obs.NewLogger(cfg.String("LOG_LEVEL", "info"))
 
-	modules, err := registry.New(app.Modules())
+	modules, err := registry.New(app.Modules(app.Deps{}))
 	if err != nil {
 		return fmt.Errorf("module graph: %w", err)
 	}

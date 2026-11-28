@@ -25,7 +25,7 @@ func main() {
 }
 
 func run(list, apply bool) error {
-	modules, err := registry.New(app.Modules())
+	modules, err := registry.New(app.Modules(app.Deps{}))
 	if err != nil {
 		return fmt.Errorf("module graph: %w", err)
 	}

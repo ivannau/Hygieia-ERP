@@ -75,9 +75,9 @@ func (r *Repository) Update(ctx context.Context, q postgres.Querier, value *Part
 		update party.party
 		   set display_name = $4, external_ref = nullif($5, ''), kind = $6, version = version + 1, updated_at = now()
 		 where id = $1 and company_id = $2 and facility_id = $3 and version = $7
-		returning version, updated_at`,
+		returning version, created_at, updated_at`,
 		value.ID, value.CompanyID, value.FacilityID, value.DisplayName, value.ExternalRef, string(value.Kind), value.Version,
-	).Scan(&value.Version, &value.UpdatedAt)
+	).Scan(&value.Version, &value.CreatedAt, &value.UpdatedAt)
 	if postgres.IsNoRows(err) {
 		return ErrVersionConflict
 	}

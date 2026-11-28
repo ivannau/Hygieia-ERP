@@ -52,5 +52,8 @@ func (p *Pool) Close() { p.pool.Close() }
 // Querier returns the transactional querier for direct reads.
 func (p *Pool) Querier() Querier { return p.pool }
 
+// Ping verifies the database answers.
+func (p *Pool) Ping(ctx context.Context) error { return p.pool.Ping(ctx) }
+
 // IsNoRows reports whether err came from a query that matched no row.
 func IsNoRows(err error) bool { return err != nil && isNoRows(err) }
