@@ -55,6 +55,7 @@ func writeDecodeProblem(w http.ResponseWriter, r *http.Request, err error) {
 			"A field has the wrong JSON type.", []problemField{{Pointer: pointer, Code: "http.field_type_invalid"}})
 		return
 	}
+	// api-text-ok: encoding/json reports an unknown field only in the error text.
 	if strings.Contains(err.Error(), "unknown field") {
 		writeProblem(w, r, http.StatusUnprocessableEntity, "http.field_unknown",
 			"The request body contains a field this server does not accept.", []problemField{{Pointer: "", Code: "http.field_unknown"}})

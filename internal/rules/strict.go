@@ -22,6 +22,7 @@ func (g *goSource) checkStrict() []Violation {
 	violations = append(violations, g.checkRecover()...)
 	violations = append(violations, g.checkModuleErrors()...)
 	violations = append(violations, g.checkAppendOnlyTargets()...)
+	violations = append(violations, g.checkAPI()...)
 	return violations
 }
 

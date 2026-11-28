@@ -26,6 +26,7 @@ type goSource struct {
 	imports     map[string]string
 	panicOK     map[int]bool
 	ignoreOK    map[int]bool
+	apiTextOK   map[int]bool
 }
 
 // scanGoFile parses and checks one Go file.
@@ -68,6 +69,7 @@ func (g *goSource) index() {
 	}
 	g.panicOK = make(map[int]bool)
 	g.ignoreOK = make(map[int]bool)
+	g.apiTextOK = make(map[int]bool)
 	for _, group := range g.file.Comments {
 		for _, comment := range group.List {
 			if strings.Contains(comment.Text, panicJustification) {
@@ -78,6 +80,11 @@ func (g *goSource) index() {
 			if strings.Contains(comment.Text, ignoreJustification) {
 				for line := g.line(comment.Pos()); line <= g.line(comment.End()); line++ {
 					g.ignoreOK[line] = true
+				}
+			}
+			if strings.Contains(comment.Text, "api-text-ok:") {
+				for line := g.line(comment.Pos()); line <= g.line(comment.End()); line++ {
+					g.apiTextOK[line] = true
 				}
 			}
 		}

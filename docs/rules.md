@@ -7,6 +7,16 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 
 | ID | Rule | Enforced by |
 | --- | --- | --- |
+| R-API-001 | Failures are `application/problem+json` from the single problem writer. | check-rules |
+| R-API-002 | Problem text is a declared constant; no error string, SQL, stack, or driver text. | check-rules |
+| R-API-003 | `X-Request-ID` is minted by the server and repeated as `correlation_id`. | check-rules |
+| R-API-004 | `If-Match`: missing is 428, malformed is 400, stale is 412, absent is 404. | review |
+| R-API-005 | Success bodies use `WriteResource` or `WriteCollection`; collections are never bare arrays. | check-rules |
+| R-API-006 | Collections use keyset cursors with no `OFFSET` and no total count. | check-rules |
+| R-API-007 | Every POST carries an `Idempotency-Key` and a replay is marked. | review |
+| R-API-008 | Client-visible codes are declared literals; `storage.*` never escapes. | check-rules |
+| R-API-009 | The API never localizes; `Accept-Language` is ignored. | check-rules |
+| R-API-010 | Breaking response changes ship as a new path version. | review |
 | R-ARCH-001 | A module never imports another module; modules meet through contracts and events. | archtest |
 | R-ARCH-002 | The kernel never imports platform or modules. | archtest |
 | R-ARCH-003 | The platform never imports a module. | archtest |
@@ -49,6 +59,58 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 | R-WORK-003 | No speculative abstraction and no unrequested refactor. | review |
 | R-WORK-004 | Names describe content, never delivery sequence. | review |
 | R-WORK-005 | Documentation describes implemented behavior only. | review |
+
+## R-API
+
+### R-API-001 — One problem writer
+**Rule.** Every `/api` failure MUST be `application/problem+json` produced by the transport writer; handlers MUST NOT call `http.Error` or write status text.
+**Why.** One writer keeps the member set, the title, and the correlation id identical on every failure path.
+**Comply.** Return an error to `WriteProblem`; the shell owns the body.
+
+### R-API-002 — Problem text is a constant
+**Rule.** `detail` MUST come from a declared error message. It MUST NOT contain `err.Error()`, SQL, driver text, stack traces, permission keys, or submitted values.
+**Why.** An interpolated string is the usual path for a leak, and a log line is the right place for the cause.
+**Comply.** Declare the message beside the code; log the cause with the same correlation id.
+
+### R-API-003 — Server-minted correlation
+**Rule.** Every response MUST carry `X-Request-ID` minted by the server, and every problem's `correlation_id` MUST equal it.
+**Why.** A caller-chosen id lets an attacker join or forge an unrelated trace.
+**Comply.** Read the id from the request context; never from an inbound header.
+
+### R-API-004 — Conditional request semantics
+**Rule.** A `PUT` MUST require `If-Match`: missing is 428, malformed is 400, a stale version is 412 through `KindPrecondition`, and an absent resource is 404.
+**Why.** A client must be able to tell "re-read and retry" from "this does not exist" without parsing prose.
+**Review question.** Does every `PUT` resolve a version before writing, and does a zero-row update distinguish absent from stale inside the same transaction?
+
+### R-API-005 — One success shape
+**Rule.** Handlers MUST emit success through `WriteResource` or `WriteCollection`; a collection MUST be `{items, next_cursor}` and never a bare array.
+**Why.** A bare array cannot grow a cursor or a count later without breaking every client.
+**Comply.** Call the shell helper; do not encode JSON in a handler.
+
+### R-API-006 — Keyset collections
+**Rule.** A collection MUST page by keyset cursor with `limit` 50 default and 200 maximum; `OFFSET` and `COUNT(*)` MUST NOT appear in list paths.
+**Why.** Offset scans grow with depth and shift under concurrent writes; a live count is expensive and stale.
+**Comply.** Order by a unique key, read `limit + 1`, and encode the last row in the cursor.
+
+### R-API-007 — Idempotent POST
+**Rule.** A `POST` MUST carry `Idempotency-Key`; a replay MUST return the stored response and be marked. Until the platform store exists, no endpoint may claim replay safety.
+**Why.** A retried create with no key duplicates the record, and parties have no natural key to catch it.
+**Review question.** Does every POST path require the key, and does the record commit in the same transaction as the mutation?
+
+### R-API-008 — Declared codes only
+**Rule.** A client-visible code MUST be a declared literal matching `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`, and `storage.*` MUST NOT escape the adapter.
+**Why.** A code built at run time cannot be documented, translated, or tested, and a driver code leaks the schema.
+**Comply.** Declare the code in the module's `errors.go`; map driver failures to it.
+
+### R-API-009 — No server-side localization
+**Rule.** The API MUST NOT branch on `Accept-Language`; problem text stays English and clients map `code` and `errors[].pointer` to their locale.
+**Why.** One canonical string per code keeps logs and audit exports comparable, and avoids locale state per request.
+**Comply.** Send `Content-Language: en`; add the Indonesian string in the client catalogue.
+
+### R-API-010 — Additive evolution
+**Rule.** Within `/api/v1` only optional members, new codes, new routes, and new fields may be added; changing a status, a member, a media type, or a code's meaning requires `/api/v2`.
+**Why.** Clients code against the published contract; a silent status change turns a handled case into an outage.
+**Review question.** Does the diff change a published member, status, or code meaning without a new path version and a retirement note?
 
 ## R-ARCH
 
