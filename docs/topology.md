@@ -120,8 +120,9 @@ ERP.
 
 ## Identity and sessions
 
-`office`: a local directory inside the ERP is the identity provider; one
-deployment, one directory, local sessions. `[planned]`
+`office`: OIDC through a provider shipped with the deployment. ERP stores no
+passwords, and `office` differs from `unified` only in who operates the provider
+and how many audiences it serves. `[planned]`
 
 `unified`: SSO through the institution's OIDC provider, one session, two
 audiences — clinical application and ERP application. A token for one audience is
@@ -160,7 +161,7 @@ decisions; it is not a data migration. `[planned]`
 1. **Record the boundary.** Name the facility, capabilities handed over, effective instant, and open fiscal period; finance owner and clinical owner approve. `[planned]`
 2. **Freeze the peer.** The platform must support a read-only freeze; set its finance and stock resources read-only at watermark W and record the last accepted write. `[planned]`
 3. **Bind.** Export the platform's finance and stock records at W as the binding statement and back up every ERP schema. `[planned]`
-4. **Identity cutover.** Bind `(issuer, subject)` to local principals, map or retire local directory accounts, disable local credentials, configure both audiences, and prove one audience's token is rejected by the other. `[planned]`
+4. **Identity cutover.** Bind `(issuer, subject)` to local principals, map or retire existing local accounts, disable local credentials, configure both audiences, and prove one audience's token is rejected by the other. `[planned]`
 5. **Load references.** Populate patient and encounter projections; a row without an external reference is rejected, not defaulted. `[planned]`
 6. **Open the books.** Open the ERP fiscal period and post opening balances as the position at W — opening entries, never re-postings of platform history. `[planned]`
 7. **Replay.** Replay events in `(W, flip]` as a connector service actor, keyed by the peer's source event id; unmatched events go to a reconciliation queue, never to a guessed encounter. `[planned]`
@@ -217,6 +218,32 @@ the scope is required and fails closed with `tenant.scope_missing`, and
 `contracts.Event` carries the same pair. No handler or repository calls
 `tenancy.Require` yet, so scope enforcement is `[planned]`.
 
+The tenant is the institution and the tenant boundary is a database. One
+institution, or one group, owns one database; companies and facilities are scopes
+inside it. Three deployment modes share one application image:
+
+| Mode | Operated by | Isolation |
+| --- | --- | --- |
+| self-hosted | the institution | one database, one deployment |
+| dedicated hosted | the operator | one database, one deployment |
+| pooled hosted | the operator | one database per institution, shared application tier |
+
+Institution isolation inside one database — a `tenant_id` predicate on shared
+tables — is rejected. One missing predicate would cross institutions, and
+per-institution backup, export, deletion, retention, and migration windows would
+become application features instead of database operations. One database per
+institution also keeps the one-schema-per-module design intact: a pooled cell
+holds N databases identical to a self-hosted one, not N times seven schemas.
+`[planned]`
+
+Three seams make pooled hosting a deployment choice rather than a rewrite: a
+tenant resolver at the edge deriving the tenant from the verified token claim or
+the request host and never from the payload; a connection provider keyed by
+tenant that returns the only pool in single-tenant mode; and a migration runner
+recording versions per tenant database. Provisioning, suspension, export, and
+deletion stay operational scripts, not product screens, until a hosted customer
+exists. `[planned]`
+
 `org.company` is the company row and has no `facility_id`; `org.facility` carries
 `company_id` and the facility `timezone`. Company-scoped facts (`ledger.account`,
 `ledger.fiscal_period`) carry only `company_id`; `pricing.item` carries both; child
@@ -249,13 +276,20 @@ The single-authority rule does not exist in `docs/rules.md` yet; it needs a new 
 through the rule-change process — human approval, index row, section, checker or
 registry validator, and a failing fixture, in one commit. No ID is assigned here.
 
-## Open decisions
+## Decisions and remaining questions
 
-- **Tenancy model.** Deployment per institution versus shared multi-institution
-  SaaS, and the isolation design if shared is chosen.
-- **Identity provider.** Which OIDC provider, whether it issues both audiences,
-  and whether `office` keeps a local directory or trusts an external IdP.
-- **Licence.** Blocking for redistribution and for the integration boundary with
-  a permissively licensed platform, as `README.md` records.
-- **Connector contract.** Transport, delivery guarantee, source event identity,
-  replay, dead-letter handling, projection marking, and the error body.
+Decided: the tenant is the institution and the tenant boundary is a database;
+identity is always OIDC with no in-application password store; claim diagnoses are
+stored as system plus code only, behind a named role, with the policy sign-off
+still required; the frontend is server-rendered Go with vendored HTMX by default,
+and React only for workspaces that need rich client state.
+
+- **Licence.** Recommended `AGPL-3.0-only` with a contributor licence agreement:
+  a hosted service is planned, and the network clause keeps a closed fork from
+  competing with upstream while the copyright stays central. Not applied until
+  the owner confirms, because it is a legal commitment; a commercial licence
+  remains possible.
+- **Connector contract.** Shape decided: HTTPS, OAuth2 client credentials, outbox
+  events, idempotency keyed by `(tenant, source event id)`, signed payloads, and a
+  dead-letter queue. Exact FHIR profiles and the peer event catalogue remain
+  open.

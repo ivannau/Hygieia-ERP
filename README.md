@@ -94,10 +94,21 @@ planner, and the money/temporal primitives. **No database adapter yet**, so
 nothing is persisted; `erp-migrate -apply` refuses to run until the PostgreSQL
 store exists.
 
+## Decisions
+
+- **Tenancy** — the tenant is the institution and the tenant boundary is a
+  database. Self-hosted and dedicated hosted run one database per deployment;
+  pooled hosting runs one database per institution on a shared application tier.
+- **Identity** — always OIDC; the ERP stores no passwords, and a self-hosted
+  deployment ships a reference provider.
+- **Frontend** — server-rendered Go with vendored HTMX by default; React only for
+  workspaces that need rich client state.
+- **Claim diagnoses** — stored as system plus code only, behind a named role; the
+  policy sign-off is still required.
+
 ## Open decisions
 
-- **License** — blocking for redistribution and for the integration boundary
-  with a permissively licensed clinical platform.
-- **OIDC provider and audience split** (clinical app vs ERP app).
+- **License** — recommended `AGPL-3.0-only` with a contributor agreement, applied
+  only on the owner's explicit confirmation.
 - **PostgreSQL adapter (pgx)** implementing `migrate.Store`, the outbox table,
   and the audit table.
