@@ -68,6 +68,14 @@ must never weaken one.
 Planned, not created yet: `ap`, `treasury`, `claims`, `procurement`, `asset`,
 `workforce`.
 
+## Topology
+
+`office` (ERP alone) is the default profile; `clinical` runs a FHIR R4 platform
+alone; `unified` runs both with exactly one authoritative owner per capability.
+[docs/topology.md](docs/topology.md) is the normative plan for the profiles, the
+ownership matrix, the FHIR surface rule, and the transition to `unified`; claims
+there are marked `[planned]` until implemented.
+
 ## Quickstart
 
 ```sh
