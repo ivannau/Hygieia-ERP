@@ -1,4 +1,4 @@
-.PHONY: build test vet fmt tidy run-api run-worker migrate-list check rules verify
+.PHONY: build test vet fmt tidy run-api run-worker migrate-list check rules specs verify
 
 GO ?= go
 BIN ?= bin
@@ -31,8 +31,12 @@ migrate-list:
 
 check: vet test
 
+specs:
+	./scripts/tla.sh
+
 rules:
 	$(GO) run ./cmd/check-rules ./...
+	./scripts/tla.sh
 
 verify:
 	$(GO) build ./...
@@ -45,3 +49,4 @@ verify:
 	fi
 	$(GO) test -race ./...
 	$(GO) run ./cmd/check-rules ./...
+	./scripts/tla.sh

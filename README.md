@@ -43,6 +43,14 @@ internal/app/       composition root: the only place that lists concrete modules
 
 These rules are executable: `go test ./internal/archtest`.
 
+## Formal models
+
+`specs/` holds TLA+ models for the concurrent state machines: journal posting
+against period close, and the invoice lifecycle. `scripts/tla.sh` pins the model
+checker to a version and SHA-256, verifies each model, and also runs a mutant
+that must violate its invariant, so a model that stops detecting the bug fails
+the build. `make verify` runs them; Java 21 or newer is required.
+
 ## Rules for humans and agents
 
 `docs/rules.md` is the normative rulebook: numbered rules, each with the gate
@@ -79,7 +87,7 @@ there are marked `[planned]` until implemented.
 ## Quickstart
 
 ```sh
-make verify                   # build, vet, gofmt, tests, rule checker
+make verify                   # build, vet, gofmt, tests, rule checker, TLA+ models
 go run ./cmd/erp-api          # serves /healthz and /readyz on :8080
 go run ./cmd/erp-migrate -list
 ```
