@@ -57,7 +57,11 @@ run_expected_violation() {
 
 run_pass specs/LedgerAtomic.cfg specs/Ledger.tla
 run_pass specs/Invoice.cfg specs/Invoice.tla
+run_pass specs/StockAtomic.cfg specs/Stock.tla
+run_pass specs/Outbox.cfg specs/Outbox.tla
 run_expected_violation specs/LedgerStale.cfg specs/Ledger.tla NoPostAfterClose
 run_expected_violation specs/InvoiceStale.cfg specs/Invoice.tla PaidWithinTotal
+run_expected_violation specs/StockStale.cfg specs/Stock.tla NoNegative
+run_expected_violation specs/OutboxDup.cfg specs/Outbox.tla AppliedOnce
 
 echo "specs: all models checked"
