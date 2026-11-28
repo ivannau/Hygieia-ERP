@@ -33,6 +33,23 @@ type Version struct {
 	DownSQL string
 }
 
+// Source is one owner of migrations: a module, or the platform itself. The
+// runner only needs identity, schema, and the embedded files.
+type Source interface {
+	ID() string
+	Schema() string
+	Migrations() fs.FS
+}
+
+// SourcesFromModules adapts the module graph to the migration runner.
+func SourcesFromModules(modules []contracts.Module) []Source {
+	sources := make([]Source, 0, len(modules))
+	for _, module := range modules {
+		sources = append(sources, module)
+	}
+	return sources
+}
+
 // Store persists the ledger and applies migration SQL.
 type Store interface {
 	EnsureLedger(ctx context.Context) error
@@ -54,11 +71,11 @@ func NewRunner(store Store) (*Runner, error) {
 }
 
 // Plan reads and validates every migration in module order.
-func Plan(modules []contracts.Module) ([]Version, error) {
+func Plan(sources []Source) ([]Version, error) {
 	var plan []Version
 	seen := make(map[string]bool)
-	for _, module := range modules {
-		versions, err := planModule(module)
+	for _, source := range sources {
+		versions, err := planModule(source)
 		if err != nil {
 			return nil, err
 		}
@@ -74,17 +91,17 @@ func Plan(modules []contracts.Module) ([]Version, error) {
 }
 
 // Run applies every migration the store has not recorded yet.
-func (r *Runner) Run(ctx context.Context, modules []contracts.Module) ([]Version, error) {
+func (r *Runner) Run(ctx context.Context, sources []Source) ([]Version, error) {
 	if err := r.store.EnsureLedger(ctx); err != nil {
 		return nil, fmt.Errorf("migrate: ensure ledger: %w", err)
 	}
-	plan, err := Plan(modules)
+	plan, err := Plan(sources)
 	if err != nil {
 		return nil, err
 	}
 
 	byModule := make(map[string][]Version)
-	moduleOrder := make([]string, 0, len(modules))
+	moduleOrder := make([]string, 0, len(sources))
 	for _, version := range plan {
 		if _, known := byModule[version.Module]; !known {
 			moduleOrder = append(moduleOrder, version.Module)
@@ -130,14 +147,14 @@ func (r *Runner) Run(ctx context.Context, modules []contracts.Module) ([]Version
 	return applied, nil
 }
 
-func planModule(module contracts.Module) ([]Version, error) {
-	fsys := module.Migrations()
+func planModule(source Source) ([]Version, error) {
+	fsys := source.Migrations()
 	if fsys == nil {
 		return nil, nil
 	}
 	entries, err := fs.ReadDir(fsys, ".")
 	if err != nil {
-		return nil, fmt.Errorf("migrate: read migrations for %q: %w", module.ID(), err)
+		return nil, fmt.Errorf("migrate: read migrations for %q: %w", source.ID(), err)
 	}
 
 	type pair struct {
@@ -162,7 +179,7 @@ func planModule(module contracts.Module) ([]Version, error) {
 			// Anything else in the directory is not a migration.
 			continue
 		}
-		if err := validateName(module.ID(), base); err != nil {
+		if err := validateName(source.ID(), base); err != nil {
 			return nil, err
 		}
 		existing := fileNames[base]
@@ -173,13 +190,13 @@ func planModule(module contracts.Module) ([]Version, error) {
 		}
 		if isUp {
 			if existing.up != "" {
-				return nil, fmt.Errorf("migrate: %q: more than one up file for %q", module.ID(), base)
+				return nil, fmt.Errorf("migrate: %q: more than one up file for %q", source.ID(), base)
 			}
 			existing.up = name
 			continue
 		}
 		if existing.down != "" {
-			return nil, fmt.Errorf("migrate: %q: more than one down file for %q", module.ID(), base)
+			return nil, fmt.Errorf("migrate: %q: more than one down file for %q", source.ID(), base)
 		}
 		existing.down = name
 	}
@@ -189,10 +206,10 @@ func planModule(module contracts.Module) ([]Version, error) {
 	for _, base := range order {
 		files := fileNames[base]
 		if files.up == "" {
-			return nil, fmt.Errorf("migrate: %q: migration %q has no %s file", module.ID(), base, upSuffix)
+			return nil, fmt.Errorf("migrate: %q: migration %q has no %s file", source.ID(), base, upSuffix)
 		}
 		if files.down == "" {
-			return nil, fmt.Errorf("migrate: %q: migration %q has no %s file", module.ID(), base, downSuffix)
+			return nil, fmt.Errorf("migrate: %q: migration %q has no %s file", source.ID(), base, downSuffix)
 		}
 		upSQL, err := fs.ReadFile(fsys, files.up)
 		if err != nil {
@@ -203,7 +220,7 @@ func planModule(module contracts.Module) ([]Version, error) {
 			return nil, fmt.Errorf("migrate: read %q: %w", files.down, err)
 		}
 		versions = append(versions, Version{
-			Module:  module.ID(),
+			Module:  source.ID(),
 			Key:     base[:len(keyLayout)],
 			Name:    base,
 			UpSQL:   string(upSQL),

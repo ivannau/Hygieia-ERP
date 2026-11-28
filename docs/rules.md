@@ -256,7 +256,7 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 ### R-DATA-004 — No cross-schema SQL
 **Rule.** SQL MUST NOT reference a table outside the owning module's schema, and MUST NOT set or depend on `search_path`.
 **Why.** The migrations qualify every table with its own schema and every foreign key points inside that schema, so a cross-schema name would break the one-owner rule before it broke a query.
-**Comply.** Qualify every table as `<module>.<table>`; exchange identifiers with other modules through `contracts.Event` payloads or opaque references.
+**Comply.** Qualify every table as `<module>.<table>`; exchange identifiers with other modules through `contracts.Event` payloads or opaque references. The `platform` schema is reserved for cross-cutting platform state such as the migration ledger, and only code under `internal/platform/` may name it.
 
 ### R-DATA-005 — SQL placement
 **Rule.** SQL text MUST live only in migration files or in repository, store, or query code; handlers and engines MUST NOT contain SQL.

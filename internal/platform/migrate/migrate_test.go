@@ -72,9 +72,9 @@ func TestRunAppliesInOrderAndIsIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}
-	modules := []contracts.Module{validModule(t)}
+	sources := []Source{validModule(t)}
 
-	applied, err := runner.Run(context.Background(), modules)
+	applied, err := runner.Run(context.Background(), sources)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestRunAppliesInOrderAndIsIdempotent(t *testing.T) {
 		t.Fatal("ledger was not ensured")
 	}
 
-	again, err := runner.Run(context.Background(), modules)
+	again, err := runner.Run(context.Background(), sources)
 	if err != nil {
 		t.Fatalf("second Run: %v", err)
 	}
@@ -98,7 +98,7 @@ func TestRejectsMissingDownFile(t *testing.T) {
 	module := testModule{id: "party", migrations: migrations(map[string]string{
 		"20260101T000000_party_init.up.sql": "select 1;",
 	})}
-	if _, err := Plan([]contracts.Module{module}); err == nil || !strings.Contains(err.Error(), "down") {
+	if _, err := Plan([]Source{module}); err == nil || !strings.Contains(err.Error(), "down") {
 		t.Fatalf("err = %v, want a missing down file error", err)
 	}
 }
@@ -108,7 +108,7 @@ func TestRejectsBadTimestamp(t *testing.T) {
 		"party_init.up.sql":   "select 1;",
 		"party_init.down.sql": "select 1;",
 	})}
-	if _, err := Plan([]contracts.Module{module}); err == nil || !strings.Contains(err.Error(), "timestamp") {
+	if _, err := Plan([]Source{module}); err == nil || !strings.Contains(err.Error(), "timestamp") {
 		t.Fatalf("err = %v, want a timestamp error", err)
 	}
 }
@@ -124,7 +124,7 @@ func TestRejectsInterleavedMigration(t *testing.T) {
 		"20260101T000000_party_earlier.up.sql":   "select 1;",
 		"20260101T000000_party_earlier.down.sql": "select 1;",
 	})}
-	if _, err := runner.Run(context.Background(), []contracts.Module{module}); err == nil || !strings.Contains(err.Error(), "sorts before") {
+	if _, err := runner.Run(context.Background(), []Source{module}); err == nil || !strings.Contains(err.Error(), "sorts before") {
 		t.Fatalf("err = %v, want an interleaving error", err)
 	}
 }

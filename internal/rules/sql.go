@@ -195,6 +195,11 @@ func checkSchemaTargets(path string, line int, text string) []Violation {
 		if inModule && strings.EqualFold(target.schema, owner) {
 			continue
 		}
+		// The platform schema holds cross-cutting platform state such as the
+		// migration ledger; only platform code may name it.
+		if !inModule && target.schema == "platform" && strings.HasPrefix(path, "internal/platform/") {
+			continue
+		}
 		message := "schema-qualified table reference to " + strconv.Quote(target.schema) + " via " + target.keyword
 		if inModule {
 			message = "cross-schema table reference to " + strconv.Quote(target.schema) + " via " + target.keyword + "; module " + strconv.Quote(owner) + " may reference only its own schema"

@@ -1,4 +1,4 @@
-.PHONY: build test vet fmt tidy run-api run-worker migrate-list check rules specs verify test-integration
+.PHONY: build test vet fmt tidy run-api run-worker migrate-list migrate-up check rules specs verify test-integration
 
 GO ?= go
 BIN ?= bin
@@ -28,6 +28,9 @@ run-worker:
 
 migrate-list:
 	$(GO) run ./cmd/erp-migrate -list
+
+migrate-up:
+	$(GO) run ./cmd/erp-migrate -apply
 
 check: vet test
 

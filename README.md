@@ -106,8 +106,12 @@ go run ./cmd/erp-migrate -list
 ```
 
 `erp-api` needs `DATABASE_URL`; `/readyz` reports the database it is connected to.
-Until `erp-migrate -apply` gains a store, apply `internal/modules/*/migrations/*.up.sql`
-with `psql`.
+Apply migrations with the runner, which records them in
+`platform.schema_migrations` and refuses an out-of-order file:
+
+```sh
+DATABASE_URL='postgres://erp:erp@127.0.0.1:5552/erp?sslmode=disable' make migrate-up
+```
 
 Development requests carry identity through headers while no OIDC verifier is
 wired: `X-Dev-Subject`, `X-Dev-Roles`, `X-Dev-Company`, `X-Dev-Facility`.
@@ -126,8 +130,8 @@ paging. A stale precondition is 412, an absent resource 404, a semantic failure
 422 with per-field `errors[]`. Handler and repository tests run in `make verify`;
 repository integration tests need a database.
 
-`erp-migrate -apply` still refuses because the migration store is not
-implemented.
+`make migrate-up` applies module migrations and records them; `make migrate-list`
+prints the plan without a database.
 
 ## Decisions
 
