@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -10,78 +12,81 @@ import (
 	"github.com/ivannau/hygieia-erp/internal/kernel/errs"
 )
 
-// Declared transport errors. Handlers return these instead of building strings.
+// Transport errors model protocol failures that no domain kind covers.
 var (
-	ErrBodyInvalid          error = errs.New(errs.KindInvalid, "http.body_invalid", "request body is not valid JSON")
 	ErrPreconditionRequired error = errs.New(errs.KindInvalid, "http.precondition_required", "If-Match is required for this request")
 	ErrPreconditionInvalid  error = errs.New(errs.KindInvalid, "http.precondition_invalid", "If-Match must carry a row version")
+	ErrCursorInvalid        error = errs.New(errs.KindInvalid, "http.cursor_invalid", "The cursor is not valid for this collection")
 )
 
-// WriteJSON writes one JSON body with the given status.
-func WriteJSON(w http.ResponseWriter, status int, body any) {
-	writeJSON(w, status, body)
-}
+const maxBodyBytes = 1 << 20
 
-// WriteKind maps a process error to an HTTP response. It never leaks an
-// internal error message.
-func WriteKind(w http.ResponseWriter, err error) {
-	status := http.StatusInternalServerError
-	message := "internal error"
-	switch errs.KindOf(err) {
-	case errs.KindInvalid:
-		status = http.StatusBadRequest
-		message = "request is not valid"
-	case errs.KindUnauthenticated:
-		status = http.StatusUnauthorized
-		message = "authentication is required"
-	case errs.KindForbidden:
-		status = http.StatusForbidden
-		message = "permission denied"
-	case errs.KindNotFound:
-		status = http.StatusNotFound
-		message = "resource not found"
-	case errs.KindConflict:
-		status = http.StatusConflict
-		message = "the request conflicts with the current state"
-	case errs.KindUnavailable:
-		status = http.StatusServiceUnavailable
-		message = "service is unavailable"
-	}
-	code := "internal.error"
-	var classified *errs.Error
-	if errors.As(err, &classified) {
-		code = classified.Code
-		if status != http.StatusInternalServerError {
-			message = classified.Message
-		}
-	}
-	writeError(w, status, code, message)
-}
-
-// WritePrecondition writes 428 when If-Match is missing.
-func WritePrecondition(w http.ResponseWriter) {
-	writeError(w, http.StatusPreconditionRequired, "http.precondition_required", ErrPreconditionRequired.Error())
-}
-
-// DecodeJSON reads one JSON body, writing 400 and returning false on failure.
+// DecodeJSON reads exactly one JSON value from the body. Malformed syntax is a
+// 400; a well-formed body with an unknown field or wrong type is a 422.
 func DecodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
-	if err := json.NewDecoder(r.Body).Decode(target); err != nil {
-		WriteKind(w, ErrBodyInvalid)
+	if !jsonMediaType(r.Header.Get("Content-Type")) {
+		WriteProblemStatus(w, r, http.StatusUnsupportedMediaType,
+			"http.media_type_unsupported", "Content-Type must be application/json.")
+		return false
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		writeDecodeProblem(w, r, err)
+		return false
+	}
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		WriteProblemStatus(w, r, http.StatusBadRequest,
+			"http.body_invalid", "The request body must contain exactly one JSON value.")
 		return false
 	}
 	return true
 }
 
-// SetETag publishes the row version as an entity tag.
+func writeDecodeProblem(w http.ResponseWriter, r *http.Request, err error) {
+	var typeError *json.UnmarshalTypeError
+	if errors.As(err, &typeError) {
+		pointer := ""
+		if typeError.Field != "" {
+			pointer = "/" + jsonPointer(typeError.Field)
+		}
+		writeProblem(w, r, http.StatusUnprocessableEntity, "http.field_type_invalid",
+			"A field has the wrong JSON type.", []problemField{{Pointer: pointer, Code: "http.field_type_invalid"}})
+		return
+	}
+	if strings.Contains(err.Error(), "unknown field") {
+		writeProblem(w, r, http.StatusUnprocessableEntity, "http.field_unknown",
+			"The request body contains a field this server does not accept.", []problemField{{Pointer: "", Code: "http.field_unknown"}})
+		return
+	}
+	WriteProblemStatus(w, r, http.StatusBadRequest, "http.body_invalid", "The request body is not valid JSON.")
+}
+
+func jsonMediaType(value string) bool {
+	mediaType, _, _ := strings.Cut(value, ";")
+	return strings.EqualFold(strings.TrimSpace(mediaType), "application/json")
+}
+
+func jsonPointer(field string) string {
+	field = strings.ReplaceAll(field, "~", "~0")
+	return strings.ReplaceAll(field, "/", "~1")
+}
+
+// SetETag publishes the row version as a strong entity tag.
 func SetETag(w http.ResponseWriter, version int64) {
 	w.Header().Set("ETag", `"v`+strconv.FormatInt(version, 10)+`"`)
 }
 
-// IfMatchVersion reads the row version from the If-Match header.
+// IfMatchVersion reads the row version from If-Match. A wildcard, weak tag, or
+// list is malformed: this API's precondition is one concrete row version.
 func IfMatchVersion(r *http.Request) (int64, error) {
 	raw := strings.TrimSpace(r.Header.Get("If-Match"))
 	if raw == "" {
 		return 0, ErrPreconditionRequired
+	}
+	if strings.Contains(raw, ",") || strings.HasPrefix(raw, "W/") || raw == "*" {
+		return 0, ErrPreconditionInvalid
 	}
 	raw = strings.Trim(raw, `"`)
 	raw = strings.TrimPrefix(raw, "v")
@@ -90,4 +95,47 @@ func IfMatchVersion(r *http.Request) (int64, error) {
 		return 0, ErrPreconditionInvalid
 	}
 	return version, nil
+}
+
+type cursorPayload struct {
+	Version int    `json:"v"`
+	Route   string `json:"r"`
+	Key     string `json:"k"`
+	ID      string `json:"id"`
+}
+
+// EncodeCursor renders an opaque keyset cursor bound to one route.
+func EncodeCursor(route, key, id string) string {
+	payload := cursorPayload{Version: 1, Route: route, Key: key, ID: id}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(encoded)
+}
+
+// DecodeCursor reads a cursor and refuses one issued for another route.
+func DecodeCursor(route, raw string) (string, string, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return "", "", ErrCursorInvalid
+	}
+	var payload cursorPayload
+	if err := json.Unmarshal(decoded, &payload); err != nil || payload.Version != 1 || payload.Route != route {
+		return "", "", ErrCursorInvalid
+	}
+	return payload.Key, payload.ID, nil
+}
+
+// ParseLimit reads the collection page size: default 50, maximum 200.
+func ParseLimit(r *http.Request) (int, error) {
+	raw := r.URL.Query().Get("limit")
+	if raw == "" {
+		return 50, nil
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil || limit < 1 || limit > 200 {
+		return 0, errs.New(errs.KindInvalid, "http.limit_invalid", "limit must be an integer between 1 and 200")
+	}
+	return limit, nil
 }

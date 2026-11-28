@@ -37,6 +37,7 @@ func TestSetETag(t *testing.T) {
 
 func TestDecodeJSONRejectsInvalidBody(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("{"))
+	request.Header.Set("Content-Type", "application/json")
 	recorder := httptest.NewRecorder()
 	var target struct{}
 	if DecodeJSON(recorder, request, &target) {

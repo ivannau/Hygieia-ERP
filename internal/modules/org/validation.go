@@ -3,18 +3,24 @@ package org
 import (
 	"strings"
 	"time"
+
+	"github.com/ivannau/hygieia-erp/internal/kernel/errs"
 )
 
-// ValidateCompany checks the fields the caller controls. It is pure: no I/O, no
-// clock, no database.
+// ValidateCompany checks the fields the caller controls and reports every
+// failing field at once. It is pure: no I/O, no clock, no database.
 func ValidateCompany(company Company) error {
+	var fields []errs.Field
 	if strings.TrimSpace(company.Code) == "" {
-		return ErrCompanyCodeRequired
+		fields = append(fields, errs.Field{Pointer: "/code", Code: "org.company.code_required"})
 	}
 	if strings.TrimSpace(company.Name) == "" {
-		return ErrCompanyNameRequired
+		fields = append(fields, errs.Field{Pointer: "/name", Code: "org.company.name_required"})
 	}
-	return nil
+	if len(fields) == 0 {
+		return nil
+	}
+	return errs.WithFields(ErrValidation, fields...)
 }
 
 // ValidateFacility checks the fields the caller controls, including that the

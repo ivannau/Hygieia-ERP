@@ -11,10 +11,12 @@ import (
 	"github.com/ivannau/hygieia-erp/internal/platform/httpapi"
 )
 
+const partyRoute = "/api/v1/party/parties"
+
 type partyAPI interface {
 	Create(ctx context.Context, scope contracts.TenantScope, input Input) (*Party, error)
 	Get(ctx context.Context, scope contracts.TenantScope, id string) (*Party, error)
-	List(ctx context.Context, scope contracts.TenantScope) ([]Party, error)
+	List(ctx context.Context, scope contracts.TenantScope, limit int, afterName, afterID string) ([]Party, error)
 	Update(ctx context.Context, scope contracts.TenantScope, id string, version int64, input Input) (*Party, error)
 }
 
@@ -52,10 +54,10 @@ func toInput(payload partyPayload) Input {
 
 func partyRoutes(api partyAPI) []contracts.Route {
 	return []contracts.Route{
-		{Method: http.MethodGet, Pattern: "/api/v1/party/parties", Permission: "party.party.read", Handler: handleListParties(api)},
-		{Method: http.MethodPost, Pattern: "/api/v1/party/parties", Permission: "party.party.write", Handler: handleCreateParty(api)},
-		{Method: http.MethodGet, Pattern: "/api/v1/party/parties/{id}", Permission: "party.party.read", Handler: handleGetParty(api)},
-		{Method: http.MethodPut, Pattern: "/api/v1/party/parties/{id}", Permission: "party.party.write", Handler: handleUpdateParty(api)},
+		{Method: http.MethodGet, Pattern: partyRoute, Permission: "party.party.read", Handler: handleListParties(api)},
+		{Method: http.MethodPost, Pattern: partyRoute, Permission: "party.party.write", Handler: handleCreateParty(api)},
+		{Method: http.MethodGet, Pattern: partyRoute + "/{id}", Permission: "party.party.read", Handler: handleGetParty(api)},
+		{Method: http.MethodPut, Pattern: partyRoute + "/{id}", Permission: "party.party.write", Handler: handleUpdateParty(api)},
 	}
 }
 
@@ -71,19 +73,38 @@ func handleListParties(api partyAPI) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scope, ok, err := scopeOf(r)
 		if !ok {
-			httpapi.WriteKind(w, err)
+			httpapi.WriteProblem(w, r, err)
 			return
 		}
-		values, err := api.List(r.Context(), scope)
+		limit, err := httpapi.ParseLimit(r)
 		if err != nil {
-			httpapi.WriteKind(w, err)
+			httpapi.WriteProblem(w, r, err)
 			return
 		}
-		bodies := make([]partyBody, 0, len(values))
-		for index := range values {
-			bodies = append(bodies, toPartyBody(&values[index]))
+		var afterName, afterID string
+		if raw := r.URL.Query().Get("cursor"); raw != "" {
+			afterName, afterID, err = httpapi.DecodeCursor(partyRoute, raw)
+			if err != nil {
+				httpapi.WriteProblemStatus(w, r, http.StatusBadRequest, "http.cursor_invalid", "The cursor is not valid for this collection.")
+				return
+			}
 		}
-		httpapi.WriteJSON(w, http.StatusOK, bodies)
+		values, err := api.List(r.Context(), scope, limit+1, afterName, afterID)
+		if err != nil {
+			httpapi.WriteProblem(w, r, err)
+			return
+		}
+		var next *string
+		if len(values) > limit {
+			values = values[:limit]
+			cursor := httpapi.EncodeCursor(partyRoute, values[len(values)-1].DisplayName, values[len(values)-1].ID)
+			next = &cursor
+		}
+		items := make([]partyBody, 0, len(values))
+		for index := range values {
+			items = append(items, toPartyBody(&values[index]))
+		}
+		httpapi.WriteCollection(w, r, items, next)
 	})
 }
 
@@ -91,7 +112,7 @@ func handleCreateParty(api partyAPI) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scope, ok, err := scopeOf(r)
 		if !ok {
-			httpapi.WriteKind(w, err)
+			httpapi.WriteProblem(w, r, err)
 			return
 		}
 		var payload partyPayload
@@ -100,12 +121,11 @@ func handleCreateParty(api partyAPI) http.Handler {
 		}
 		created, err := api.Create(r.Context(), scope, toInput(payload))
 		if err != nil {
-			httpapi.WriteKind(w, err)
+			httpapi.WriteProblem(w, r, err)
 			return
 		}
-		w.Header().Set("Location", "/api/v1/party/parties/"+created.ID)
-		httpapi.SetETag(w, created.Version)
-		httpapi.WriteJSON(w, http.StatusCreated, toPartyBody(created))
+		w.Header().Set("Location", partyRoute+"/"+created.ID)
+		httpapi.WriteResource(w, r, http.StatusCreated, toPartyBody(created), created.Version)
 	})
 }
 
@@ -113,16 +133,15 @@ func handleGetParty(api partyAPI) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scope, ok, err := scopeOf(r)
 		if !ok {
-			httpapi.WriteKind(w, err)
+			httpapi.WriteProblem(w, r, err)
 			return
 		}
 		value, err := api.Get(r.Context(), scope, r.PathValue("id"))
 		if err != nil {
-			httpapi.WriteKind(w, err)
+			httpapi.WriteProblem(w, r, err)
 			return
 		}
-		httpapi.SetETag(w, value.Version)
-		httpapi.WriteJSON(w, http.StatusOK, toPartyBody(value))
+		httpapi.WriteResource(w, r, http.StatusOK, toPartyBody(value), value.Version)
 	})
 }
 
@@ -130,16 +149,16 @@ func handleUpdateParty(api partyAPI) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scope, ok, err := scopeOf(r)
 		if !ok {
-			httpapi.WriteKind(w, err)
+			httpapi.WriteProblem(w, r, err)
 			return
 		}
 		version, err := httpapi.IfMatchVersion(r)
 		if errors.Is(err, httpapi.ErrPreconditionRequired) {
-			httpapi.WritePrecondition(w)
+			httpapi.WriteProblemStatus(w, r, http.StatusPreconditionRequired, "http.precondition_required", "If-Match is required for this request.")
 			return
 		}
 		if err != nil {
-			httpapi.WriteKind(w, err)
+			httpapi.WriteProblemStatus(w, r, http.StatusBadRequest, "http.precondition_invalid", "If-Match must carry a row version.")
 			return
 		}
 		var payload partyPayload
@@ -148,10 +167,9 @@ func handleUpdateParty(api partyAPI) http.Handler {
 		}
 		updated, err := api.Update(r.Context(), scope, r.PathValue("id"), version, toInput(payload))
 		if err != nil {
-			httpapi.WriteKind(w, err)
+			httpapi.WriteProblem(w, r, err)
 			return
 		}
-		httpapi.SetETag(w, updated.Version)
-		httpapi.WriteJSON(w, http.StatusOK, toPartyBody(updated))
+		httpapi.WriteResource(w, r, http.StatusOK, toPartyBody(updated), updated.Version)
 	})
 }

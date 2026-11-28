@@ -20,6 +20,7 @@ const (
 	KindForbidden
 	KindUnauthenticated
 	KindUnavailable
+	KindPrecondition
 )
 
 // String returns a stable token for logs and tests.
@@ -37,16 +38,27 @@ func (k Kind) String() string {
 		return "unauthenticated"
 	case KindUnavailable:
 		return "unavailable"
+	case KindPrecondition:
+		return "precondition"
 	default:
 		return "internal"
 	}
 }
 
-// Error carries a kind, a stable code, and a human-readable message.
+// Field names one invalid request member. Pointer is a JSON Pointer into the
+// request body; Code is the declared reason.
+type Field struct {
+	Pointer string
+	Code    string
+}
+
+// Error carries a kind, a stable code, a human-readable message, and optional
+// field failures.
 type Error struct {
 	Kind    Kind
 	Code    string
 	Message string
+	Fields  []Field
 	Err     error
 }
 
@@ -66,6 +78,18 @@ func (e *Error) Error() string {
 		return fmt.Sprintf("%s: %s: %v", e.Code, e.Message, e.Err)
 	}
 	return fmt.Sprintf("%s: %s", e.Code, e.Message)
+}
+
+// WithFields returns a copy carrying the field failures, leaving the original
+// untouched so declared errors stay immutable.
+func WithFields(err error, fields ...Field) error {
+	var classified *Error
+	if !errors.As(err, &classified) {
+		return err
+	}
+	clone := *classified
+	clone.Fields = append(append([]Field(nil), classified.Fields...), fields...)
+	return &clone
 }
 
 // Unwrap exposes the cause for errors.Is and errors.As.

@@ -41,9 +41,16 @@ func (r *Repository) GetCompany(ctx context.Context, q postgres.Querier, id stri
 	return company, nil
 }
 
-// ListCompanies returns every company ordered by code.
-func (r *Repository) ListCompanies(ctx context.Context, q postgres.Querier) ([]Company, error) {
-	rows, err := q.Query(ctx, `select id, code, name, version, created_at from org.company order by code`)
+// ListCompanies returns at most limit companies ordered by code, starting after
+// afterCode when it is not empty. The caller reads one extra row to detect a
+// further page.
+func (r *Repository) ListCompanies(ctx context.Context, q postgres.Querier, limit int, afterCode string) ([]Company, error) {
+	rows, err := q.Query(ctx, `
+		select id, code, name, version, created_at
+		  from org.company
+		 where code > $1
+		 order by code
+		 limit $2`, afterCode, limit)
 	if err != nil {
 		return nil, postgres.MapError(err)
 	}

@@ -21,3 +21,6 @@ create index if not exists party_party_scope_idx
 create unique index if not exists party_party_external_ref_key
     on party.party (company_id, external_ref)
     where external_ref is not null;
+
+create index if not exists party_party_scope_name_idx
+    on party.party (company_id, facility_id, display_name, id);

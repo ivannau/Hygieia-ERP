@@ -3,17 +3,41 @@ package org
 import (
 	"errors"
 	"testing"
+
+	"github.com/ivannau/hygieia-erp/internal/kernel/errs"
 )
+
+func hasField(err error, pointer string) bool {
+	var classified *errs.Error
+	if !errors.As(err, &classified) {
+		return false
+	}
+	for _, field := range classified.Fields {
+		if field.Pointer == pointer {
+			return true
+		}
+	}
+	return false
+}
 
 func TestValidateCompany(t *testing.T) {
 	if err := ValidateCompany(Company{Code: "RS", Name: "Rumah Sakit"}); err != nil {
 		t.Fatalf("valid company rejected: %v", err)
 	}
-	if err := ValidateCompany(Company{Name: "Rumah Sakit"}); !errors.Is(err, ErrCompanyCodeRequired) {
-		t.Fatalf("err = %v, want ErrCompanyCodeRequired", err)
+
+	missingCode := ValidateCompany(Company{Name: "Rumah Sakit"})
+	if !hasField(missingCode, "/code") {
+		t.Fatalf("err = %v, want a /code field failure", missingCode)
 	}
-	if err := ValidateCompany(Company{Code: "RS", Name: "   "}); !errors.Is(err, ErrCompanyNameRequired) {
-		t.Fatalf("err = %v, want ErrCompanyNameRequired", err)
+
+	missingName := ValidateCompany(Company{Code: "RS", Name: "   "})
+	if !hasField(missingName, "/name") {
+		t.Fatalf("err = %v, want a /name field failure", missingName)
+	}
+
+	both := ValidateCompany(Company{})
+	if !hasField(both, "/code") || !hasField(both, "/name") {
+		t.Fatalf("err = %v, want both field failures", both)
 	}
 }
 

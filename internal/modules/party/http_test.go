@@ -29,7 +29,7 @@ func (f *fakePartyAPI) Get(_ context.Context, scope contracts.TenantScope, id st
 	return &Party{ID: id, CompanyID: scope.CompanyID, FacilityID: scope.FacilityID, Kind: Person, DisplayName: "Budi", Version: 1}, nil
 }
 
-func (f *fakePartyAPI) List(_ context.Context, _ contracts.TenantScope) ([]Party, error) {
+func (f *fakePartyAPI) List(_ context.Context, _ contracts.TenantScope, _ int, _, _ string) ([]Party, error) {
 	if f.failure != nil {
 		return nil, f.failure
 	}
@@ -69,6 +69,7 @@ func TestCreateParty(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := withScope(httptest.NewRequest(http.MethodPost, "/api/v1/party/parties",
 		strings.NewReader(`{"kind":"person","display_name":"Budi"}`)))
+	request.Header.Set("Content-Type", "application/json")
 	partyMux(&fakePartyAPI{}).ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201: %s", recorder.Code, recorder.Body.String())
@@ -82,6 +83,7 @@ func TestUpdatePartyRequiresIfMatch(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := withScope(httptest.NewRequest(http.MethodPut, "/api/v1/party/parties/party-1",
 		strings.NewReader(`{"kind":"person","display_name":"Budi"}`)))
+	request.Header.Set("Content-Type", "application/json")
 	partyMux(&fakePartyAPI{}).ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusPreconditionRequired {
 		t.Fatalf("status = %d, want 428", recorder.Code)
@@ -92,9 +94,10 @@ func TestUpdatePartyConflict(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := withScope(httptest.NewRequest(http.MethodPut, "/api/v1/party/parties/party-1",
 		strings.NewReader(`{"kind":"person","display_name":"Budi"}`)))
+	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("If-Match", `"v1"`)
 	partyMux(&fakePartyAPI{failure: ErrVersionConflict}).ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409", recorder.Code)
+	if recorder.Code != http.StatusPreconditionFailed {
+		t.Fatalf("status = %d, want 412", recorder.Code)
 	}
 }

@@ -27,7 +27,7 @@ func (f *fakeCompanyAPI) GetCompany(_ context.Context, id string) (*Company, err
 	return &Company{ID: id, Code: "RS", Name: "Rumah Sakit", Version: 2}, nil
 }
 
-func (f *fakeCompanyAPI) ListCompanies(_ context.Context) ([]Company, error) {
+func (f *fakeCompanyAPI) ListCompanies(_ context.Context, _ int, _, _ string) ([]Company, error) {
 	if f.failure != nil {
 		return nil, f.failure
 	}
@@ -52,6 +52,7 @@ func companyMux(api companyAPI) http.Handler {
 func TestCreateCompany(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/org/companies", strings.NewReader(`{"code":"RS","name":"Rumah Sakit"}`))
+	request.Header.Set("Content-Type", "application/json")
 	companyMux(&fakeCompanyAPI{}).ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201", recorder.Code)
@@ -67,6 +68,7 @@ func TestCreateCompany(t *testing.T) {
 func TestUpdateRequiresIfMatch(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPut, "/api/v1/org/companies/company-1", strings.NewReader(`{"code":"RS","name":"X"}`))
+	request.Header.Set("Content-Type", "application/json")
 	companyMux(&fakeCompanyAPI{}).ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusPreconditionRequired {
 		t.Fatalf("status = %d, want 428", recorder.Code)
@@ -76,10 +78,11 @@ func TestUpdateRequiresIfMatch(t *testing.T) {
 func TestUpdateConflict(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPut, "/api/v1/org/companies/company-1", strings.NewReader(`{"code":"RS","name":"X"}`))
+	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("If-Match", `"v3"`)
 	companyMux(&fakeCompanyAPI{failure: ErrVersionConflict}).ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409", recorder.Code)
+	if recorder.Code != http.StatusPreconditionFailed {
+		t.Fatalf("status = %d, want 412", recorder.Code)
 	}
 	if !strings.Contains(recorder.Body.String(), "org.version_conflict") {
 		t.Fatalf("body = %s", recorder.Body.String())
@@ -102,7 +105,7 @@ func TestListCompanies(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", recorder.Code)
 	}
-	if !strings.Contains(recorder.Body.String(), "company-1") {
+	if !strings.Contains(recorder.Body.String(), `"items"`) || !strings.Contains(recorder.Body.String(), `"next_cursor":null`) {
 		t.Fatalf("body = %s", recorder.Body.String())
 	}
 }

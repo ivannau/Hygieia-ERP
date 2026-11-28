@@ -2,6 +2,7 @@ package party
 
 import (
 	"context"
+	"errors"
 
 	"github.com/ivannau/hygieia-erp/contracts"
 	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
@@ -55,9 +56,9 @@ func (s *Service) Get(ctx context.Context, scope contracts.TenantScope, id strin
 	return s.repository.Get(ctx, s.querier, scope.CompanyID, scope.FacilityID, id)
 }
 
-// List returns the parties of the scope.
-func (s *Service) List(ctx context.Context, scope contracts.TenantScope) ([]Party, error) {
-	return s.repository.List(ctx, s.querier, scope.CompanyID, scope.FacilityID)
+// List returns at most limit parties of the scope after the cursor position.
+func (s *Service) List(ctx context.Context, scope contracts.TenantScope, limit int, afterName, afterID string) ([]Party, error) {
+	return s.repository.List(ctx, s.querier, scope.CompanyID, scope.FacilityID, limit, afterName, afterID)
 }
 
 // Update replaces the mutable fields when version is still current.
@@ -75,7 +76,14 @@ func (s *Service) Update(ctx context.Context, scope contracts.TenantScope, id st
 		return nil, err
 	}
 	err := s.tx.Run(ctx, postgres.ReadCommitted, func(ctx context.Context, q postgres.Querier) error {
-		return s.repository.Update(ctx, q, value)
+		updateErr := s.repository.Update(ctx, q, value)
+		if updateErr == nil || !errors.Is(updateErr, ErrVersionConflict) {
+			return updateErr
+		}
+		if _, readErr := s.repository.Get(ctx, q, scope.CompanyID, scope.FacilityID, id); readErr != nil {
+			return readErr
+		}
+		return ErrVersionConflict
 	})
 	if err != nil {
 		return nil, err

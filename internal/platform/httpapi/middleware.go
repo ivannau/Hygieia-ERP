@@ -7,18 +7,24 @@ import (
 	"time"
 
 	"github.com/ivannau/hygieia-erp/contracts"
+	"github.com/ivannau/hygieia-erp/internal/kernel/errs"
 	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
 	"github.com/ivannau/hygieia-erp/internal/kernel/tenancy"
 	"github.com/ivannau/hygieia-erp/internal/platform/auth"
 )
+
+func errsUnavailable(code string) error {
+	return errs.New(errs.KindUnavailable, code, "A dependency is unavailable; retry later.")
+}
 
 func withRecovery(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
-					logger.Error("panic recovered", "panic", recovered, "path", r.URL.Path)
-					writeError(w, http.StatusInternalServerError, "internal.error", "internal error")
+					logger.Error("panic recovered", "panic", recovered, "path", r.URL.Path, "request_id", RequestID(r.Context()))
+					WriteProblemStatus(w, r, http.StatusInternalServerError, "internal.error",
+						"An unexpected error occurred; quote the correlation ID when contacting support.")
 				}
 			}()
 			next.ServeHTTP(w, r)
@@ -26,15 +32,14 @@ func withRecovery(logger *slog.Logger) func(http.Handler) http.Handler {
 	}
 }
 
+// withRequestID always mints the identifier; a client-supplied value is not
+// trusted as the authoritative correlation id.
 func withRequestID(generator ids.Generator) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			requestID := r.Header.Get("X-Request-ID")
-			if requestID == "" {
-				requestID = generator.New()
-			}
+			requestID := generator.New()
 			w.Header().Set("X-Request-ID", requestID)
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(WithRequestID(r.Context(), requestID)))
 		})
 	}
 }
@@ -50,7 +55,7 @@ func withLogging(logger *slog.Logger) func(http.Handler) http.Handler {
 				"path", r.URL.Path,
 				"status", recorder.status,
 				"duration_ms", time.Since(started).Milliseconds(),
-				"request_id", recorder.Header().Get("X-Request-ID"),
+				"request_id", RequestID(r.Context()),
 			)
 		})
 	}

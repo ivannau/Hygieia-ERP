@@ -2,6 +2,7 @@ package org
 
 import (
 	"context"
+	"errors"
 
 	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
 	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
@@ -41,19 +42,28 @@ func (s *Service) GetCompany(ctx context.Context, id string) (*Company, error) {
 	return s.repository.GetCompany(ctx, s.querier, id)
 }
 
-// ListCompanies returns every company.
-func (s *Service) ListCompanies(ctx context.Context) ([]Company, error) {
-	return s.repository.ListCompanies(ctx, s.querier)
+// ListCompanies returns at most limit companies after the cursor position.
+func (s *Service) ListCompanies(ctx context.Context, limit int, afterCode, afterID string) ([]Company, error) {
+	return s.repository.ListCompanies(ctx, s.querier, limit, afterCode)
 }
 
-// UpdateCompany replaces the mutable fields when version is still current.
+// UpdateCompany replaces the mutable fields when version is still current. When
+// no row matches, it distinguishes an absent company from a stale version in
+// the same transaction so the client gets 404 rather than a retry loop.
 func (s *Service) UpdateCompany(ctx context.Context, id string, version int64, code, name string) (*Company, error) {
 	company := &Company{ID: id, Code: code, Name: name, Version: version}
 	if err := ValidateCompany(*company); err != nil {
 		return nil, err
 	}
 	err := s.tx.Run(ctx, postgres.ReadCommitted, func(ctx context.Context, q postgres.Querier) error {
-		return s.repository.UpdateCompany(ctx, q, company)
+		updateErr := s.repository.UpdateCompany(ctx, q, company)
+		if updateErr == nil || !errors.Is(updateErr, ErrVersionConflict) {
+			return updateErr
+		}
+		if _, readErr := s.repository.GetCompany(ctx, q, id); readErr != nil {
+			return readErr
+		}
+		return ErrVersionConflict
 	})
 	if err != nil {
 		return nil, err

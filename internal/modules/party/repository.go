@@ -43,13 +43,17 @@ func (r *Repository) Get(ctx context.Context, q postgres.Querier, companyID, fac
 	return value, nil
 }
 
-// List returns the parties of one tenant scope ordered by display name.
-func (r *Repository) List(ctx context.Context, q postgres.Querier, companyID, facilityID string) ([]Party, error) {
+// List returns at most limit parties of one tenant scope ordered by display
+// name, starting after the cursor position. The caller reads one extra row to
+// detect a further page.
+func (r *Repository) List(ctx context.Context, q postgres.Querier, companyID, facilityID string, limit int, afterName, afterID string) ([]Party, error) {
 	rows, err := q.Query(ctx, `
 		select `+partyColumns+`
 		  from party.party
 		 where company_id = $1 and facility_id = $2
-		 order by display_name`, companyID, facilityID)
+		   and (display_name, id) > ($3, $4)
+		 order by display_name, id
+		 limit $5`, companyID, facilityID, afterName, afterID, limit)
 	if err != nil {
 		return nil, postgres.MapError(err)
 	}

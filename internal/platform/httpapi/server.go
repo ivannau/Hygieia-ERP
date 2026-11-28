@@ -6,6 +6,8 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/ivannau/hygieia-erp/contracts"
@@ -48,28 +50,35 @@ func New(opts Options) *Server {
 	}
 	idGenerator := ids.New()
 
+	var routes []contracts.Route
+	for _, module := range opts.Registry.Order() {
+		routes = append(routes, module.Routes()...)
+	}
+	index := newRouteIndex(routes)
+	index.add(http.MethodGet, "/healthz")
+	index.add(http.MethodGet, "/readyz")
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, r, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if opts.Ready == nil {
-			writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
+			writeJSON(w, r, http.StatusOK, map[string]string{"status": "ready"})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
 		if err := opts.Ready(ctx); err != nil {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "database": "unreachable"})
+			writeJSON(w, r, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "database": "unreachable"})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ready", "database": "ok"})
+		writeJSON(w, r, http.StatusOK, map[string]string{"status": "ready", "database": "ok"})
 	})
-	for _, module := range opts.Registry.Order() {
-		for _, route := range module.Routes() {
-			mux.Handle(route.Method+" "+route.Pattern, gate(opts.Policy, route, route.Handler))
-		}
+	for _, route := range routes {
+		mux.Handle(route.Method+" "+route.Pattern, gate(opts.Policy, route, route.Handler))
 	}
+	mux.Handle("/", fallback(index))
 
 	handler := chain(mux,
 		withRecovery(logger),
@@ -107,6 +116,63 @@ func chain(handler http.Handler, middleware ...func(http.Handler) http.Handler) 
 	return handler
 }
 
+// routeIndex answers which methods exist for a path that did not match a route,
+// so an unknown path is 404 and a known path with the wrong method is 405 with
+// Allow.
+type routeIndex struct {
+	pathMux  *http.ServeMux
+	methods  map[string][]string
+	patterns []string
+}
+
+func newRouteIndex(routes []contracts.Route) *routeIndex {
+	index := &routeIndex{pathMux: http.NewServeMux(), methods: make(map[string][]string)}
+	for _, route := range routes {
+		if _, seen := index.methods[route.Pattern]; !seen {
+			index.patterns = append(index.patterns, route.Pattern)
+		}
+		index.methods[route.Pattern] = append(index.methods[route.Pattern], route.Method)
+	}
+	sort.Strings(index.patterns)
+	for _, pattern := range index.patterns {
+		index.pathMux.Handle(pattern, http.NotFoundHandler())
+		methods := index.methods[pattern]
+		sort.Strings(methods)
+		index.methods[pattern] = methods
+	}
+	return index
+}
+
+// add registers a platform route so an unknown method on it answers 405.
+func (i *routeIndex) add(method, pattern string) {
+	if _, seen := i.methods[pattern]; !seen {
+		i.patterns = append(i.patterns, pattern)
+		i.pathMux.Handle(pattern, http.NotFoundHandler())
+	}
+	i.methods[pattern] = append(i.methods[pattern], method)
+	sort.Strings(i.methods[pattern])
+}
+
+func (i *routeIndex) lookup(r *http.Request) (string, []string) {
+	_, pattern := i.pathMux.Handler(r)
+	if pattern == "" {
+		return "", nil
+	}
+	return pattern, i.methods[pattern]
+}
+
+func fallback(index *routeIndex) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pattern, methods := index.lookup(r)
+		if pattern == "" {
+			WriteProblemStatus(w, r, http.StatusNotFound, "http.route_not_found", "No route matches this request.")
+			return
+		}
+		w.Header().Set("Allow", strings.Join(methods, ", "))
+		WriteProblemStatus(w, r, http.StatusMethodNotAllowed, "http.method_not_allowed", "This method is not allowed for the route.")
+	})
+}
+
 // gate rejects anonymous callers and callers without the route permission. A
 // route without a permission is public and skips the gate entirely.
 func gate(decider policy.Decider, route contracts.Route, next http.Handler) http.Handler {
@@ -116,16 +182,17 @@ func gate(decider policy.Decider, route contracts.Route, next http.Handler) http
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		principal, ok := principalOf(r)
 		if !ok {
-			writeError(w, http.StatusUnauthorized, "authentication.required", "authentication is required")
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			WriteProblemStatus(w, r, http.StatusUnauthorized, "authentication.required", "Authentication is required.")
 			return
 		}
 		allowed, err := decider.Allowed(r.Context(), principal, route.Permission)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, "authorization.unavailable", "authorization check failed")
+			WriteProblem(w, r, errsUnavailable("authorization.unavailable"))
 			return
 		}
 		if !allowed {
-			writeError(w, http.StatusForbidden, "authorization.denied", "permission "+route.Permission+" is not granted")
+			WriteProblemStatus(w, r, http.StatusForbidden, "authorization.denied", "You do not have permission to perform this action.")
 			return
 		}
 		next.ServeHTTP(w, r)
