@@ -26,6 +26,7 @@ internal/kernel/    graph-independent foundation: errors, clock, ids, tenancy, c
 internal/kit/       pure helpers: money, temporal (stdlib only, no side effects)
 internal/platform/  cross-cutting services: http shell, authn, policy, audit, outbox, migrations
 internal/modules/   bounded contexts; each owns one PostgreSQL schema
+internal/rules/     the rule checker behind cmd/check-rules
 internal/app/       composition root: the only place that lists concrete modules
 ```
 
@@ -41,6 +42,13 @@ internal/app/       composition root: the only place that lists concrete modules
    cross-schema foreign keys and **no** cross-module joins.
 
 These rules are executable: `go test ./internal/archtest`.
+
+## Rules for humans and agents
+
+`docs/rules.md` is the normative rulebook: numbered rules, each with the gate
+that enforces it. `AGENTS.md` is the binding contract for AI coding agents.
+`make verify` runs build, vet, gofmt, tests, and the rule checker; it is the
+only definition of green.
 
 ## Module map
 
@@ -60,7 +68,7 @@ Planned, not created yet: `ap`, `treasury`, `claims`, `procurement`, `asset`,
 ## Quickstart
 
 ```sh
-go test ./...
+make verify                   # build, vet, gofmt, tests, rule checker
 go run ./cmd/erp-api          # serves /healthz and /readyz on :8080
 go run ./cmd/erp-migrate -list
 ```

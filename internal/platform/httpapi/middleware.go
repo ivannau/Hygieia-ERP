@@ -108,6 +108,7 @@ type statusRecorder struct {
 	status int
 }
 
+// WriteHeader records the status code before delegating to the wrapped writer.
 func (s *statusRecorder) WriteHeader(code int) {
 	s.status = code
 	s.ResponseWriter.WriteHeader(code)

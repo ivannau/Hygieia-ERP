@@ -1,4 +1,4 @@
-.PHONY: build test vet fmt tidy run-api run-worker migrate-list check
+.PHONY: build test vet fmt tidy run-api run-worker migrate-list check rules verify
 
 GO ?= go
 BIN ?= bin
@@ -30,3 +30,18 @@ migrate-list:
 	$(GO) run ./cmd/erp-migrate -list
 
 check: vet test
+
+rules:
+	$(GO) run ./cmd/check-rules ./...
+
+verify:
+	$(GO) build ./...
+	$(GO) vet ./...
+	@unformatted="$$(gofmt -l .)"; \
+	if [ -n "$$unformatted" ]; then \
+		echo "gofmt: these files are not formatted:"; \
+		echo "$$unformatted"; \
+		exit 1; \
+	fi
+	$(GO) test ./...
+	$(GO) run ./cmd/check-rules ./...

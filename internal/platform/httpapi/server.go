@@ -33,9 +33,11 @@ type Server struct {
 // module routes are wrapped with the permission gate.
 func New(opts Options) *Server {
 	if opts.Registry == nil {
+		// panic-ok: the composition root always supplies the registry; nil means a wiring bug.
 		panic("httpapi: registry is required")
 	}
 	if opts.Policy == nil {
+		// panic-ok: the composition root always supplies the decider; nil means a wiring bug.
 		panic("httpapi: policy decider is required")
 	}
 	logger := opts.Logger

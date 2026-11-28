@@ -41,6 +41,7 @@ func (g *TimeOrdered) New() string {
 	g.mu.Unlock()
 
 	if _, err := rand.Read(g.entropy[:]); err != nil {
+		// panic-ok: without entropy identifiers would silently stop being unique.
 		panic("ids: crypto/rand unavailable: " + err.Error())
 	}
 	return fmt.Sprintf("%012x%s", millis, hex.EncodeToString(g.entropy[:]))

@@ -14,9 +14,10 @@ import (
 const moduleRoot = "github.com/ivannau/hygieia-erp"
 
 type listedPackage struct {
-	ImportPath string
-	Imports    []string
-	Standard   bool
+	ImportPath  string
+	Imports     []string
+	TestImports []string
+	Standard    bool
 }
 
 // listPackages runs `go list` for the whole module, independent of the test's
@@ -46,6 +47,13 @@ func listPackages(t *testing.T) map[string]listedPackage {
 	return found
 }
 
+// isStandardLibrary reports whether an import path belongs to the standard
+// library. Every standard-library path starts with a segment that has no dot.
+func isStandardLibrary(importPath string) bool {
+	first, _, _ := strings.Cut(importPath, "/")
+	return !strings.Contains(first, ".")
+}
+
 // under reports whether importPath is prefix or lives below it.
 func under(importPath, prefix string) bool {
 	return importPath == prefix || strings.HasPrefix(importPath, prefix+"/")
@@ -69,7 +77,7 @@ func TestDependencyRules(t *testing.T) {
 		if pkg.Standard {
 			continue
 		}
-		for _, imported := range pkg.Imports {
+		for _, imported := range append(append([]string(nil), pkg.Imports...), pkg.TestImports...) {
 			checkRules(t, path, imported)
 		}
 	}
@@ -93,13 +101,9 @@ func checkRules(t *testing.T, path, imported string) {
 		t.Errorf("%s imports %s: contracts must stay free of internal packages", path, imported)
 	}
 
-	// Rule 2: kit is pure. Standard library only.
-	if under(path, moduleRoot+"/internal/kit") {
-		for _, forbidden := range []string{"contracts", "internal/kernel", "internal/platform", "internal/modules", "internal/app"} {
-			if under(imported, moduleRoot+"/"+forbidden) {
-				t.Errorf("%s imports %s: kit must stay pure", path, imported)
-			}
-		}
+	// Rule 2: kit is pure. Standard library only, including its own siblings.
+	if under(path, moduleRoot+"/internal/kit") && !isStandardLibrary(imported) {
+		t.Errorf("%s imports %s: kit must import the standard library only", path, imported)
 	}
 
 	// Rule 3: kernel never depends upward.

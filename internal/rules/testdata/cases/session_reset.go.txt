@@ -1,0 +1,5 @@
+package repository
+
+func reset() string {
+	return "set search_path = billing, public"
+}

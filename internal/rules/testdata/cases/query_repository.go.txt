@@ -1,0 +1,5 @@
+package repository
+
+func query() string {
+	return "select id from billing.invoice where id = $1"
+}

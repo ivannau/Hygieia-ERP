@@ -126,16 +126,10 @@ func (r *Registry) Stop(ctx context.Context) error {
 }
 
 func validateSchemas(byID map[string]contracts.Module) error {
-	owners := make(map[string]string, len(byID))
 	for id, module := range byID {
-		schema := module.Schema()
-		if schema == "" {
-			return fmt.Errorf("registry: module %q declares no schema", id)
+		if schema := module.Schema(); schema != id {
+			return fmt.Errorf("registry: module %q must own the schema named after it, got %q", id, schema)
 		}
-		if owner, duplicate := owners[schema]; duplicate {
-			return fmt.Errorf("registry: schema %q is claimed by both %q and %q", schema, owner, id)
-		}
-		owners[schema] = id
 	}
 	return nil
 }

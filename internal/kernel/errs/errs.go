@@ -57,6 +57,7 @@ func Wrap(kind Kind, code, message string, err error) *Error {
 	return &Error{Kind: kind, Code: code, Message: message, Err: err}
 }
 
+// Error renders the stable code, the message, and the wrapped cause.
 func (e *Error) Error() string {
 	if e.Err != nil {
 		return fmt.Sprintf("%s: %s: %v", e.Code, e.Message, e.Err)

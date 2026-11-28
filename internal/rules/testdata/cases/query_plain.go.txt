@@ -1,0 +1,5 @@
+package repository
+
+func statement() string {
+	return "select id from record where id = $1"
+}

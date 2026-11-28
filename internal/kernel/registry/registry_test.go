@@ -23,7 +23,7 @@ func (m *fakeModule) Schema() string {
 	if m.schema != "" {
 		return m.schema
 	}
-	return "schema_" + m.id
+	return m.id
 }
 func (m *fakeModule) Requires() []string                  { return m.requires }
 func (m *fakeModule) Migrations() fs.FS                   { return nil }
@@ -93,13 +93,10 @@ func TestRejectsDuplicateID(t *testing.T) {
 	}
 }
 
-func TestRejectsSharedSchema(t *testing.T) {
-	_, err := New([]contracts.Module{
-		&fakeModule{id: "a", schema: "shared"},
-		&fakeModule{id: "b", schema: "shared"},
-	})
-	if err == nil || !strings.Contains(err.Error(), "schema") {
-		t.Fatalf("err = %v, want schema conflict", err)
+func TestRejectsSchemaNotNamedAfterModule(t *testing.T) {
+	_, err := New([]contracts.Module{&fakeModule{id: "party", schema: "shared"}})
+	if err == nil || !strings.Contains(err.Error(), "named after it") {
+		t.Fatalf("err = %v, want a schema-naming error", err)
 	}
 }
 

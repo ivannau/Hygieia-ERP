@@ -32,6 +32,7 @@ func (m *Module) Requires() []string { return nil }
 func (m *Module) Migrations() fs.FS {
 	migrations, err := fs.Sub(migrationFS, "migrations")
 	if err != nil {
+		// panic-ok: the migration tree is embedded at build time; a missing sub-tree means a broken binary.
 		panic("org: embedded migrations: " + err.Error())
 	}
 	return migrations

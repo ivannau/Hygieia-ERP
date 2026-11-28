@@ -1,0 +1,6 @@
+# Module allowlist for R-GO-010, enforced by cmd/check-rules.
+#
+# One module path per line. Every `require` in go.mod must appear here, and an
+# entry that go.mod no longer requires is reported as a violation. `#` starts a
+# comment. The list is empty because the repository depends on the standard
+# library only.
