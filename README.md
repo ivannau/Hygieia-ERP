@@ -1,0 +1,84 @@
+# Hygieia-ERP
+
+Open-source ERP for healthcare providers. It runs standalone — a clinic or a
+hospital can use it for finance, supply, assets, and workforce without any
+clinical system — and it connects to a FHIR R4 clinical platform (Hygieia or any
+other) when one exists.
+
+Repository: `Hygieia-ERP`. Go module path: `github.com/ivannau/hygieia-erp`.
+
+## What this is not
+
+- **Not a clinical system.** Patient, Encounter, and clinical records belong to
+  the HIS. This service stores references, never clinical copies.
+- **Not a monolith with folders.** Boundaries are enforced by tests, not by
+  convention (see `internal/archtest`).
+- **Not runtime-loadable.** Go links modules at build time. "Installing" a
+  module means adding it to the composition root, enabling it, and running its
+  migrations.
+
+## Layout
+
+```text
+cmd/                one binary per role: api, worker, migrate
+contracts/          the only public surface: module SPI, event envelope, route, permission
+internal/kernel/    graph-independent foundation: errors, clock, ids, tenancy, config, registry
+internal/kit/       pure helpers: money, temporal (stdlib only, no side effects)
+internal/platform/  cross-cutting services: http shell, authn, policy, audit, outbox, migrations
+internal/modules/   bounded contexts; each owns one PostgreSQL schema
+internal/app/       composition root: the only place that lists concrete modules
+```
+
+## Boundary rules
+
+1. `contracts` imports nothing from `internal/`.
+2. `internal/kit` imports the standard library only.
+3. `internal/kernel` never imports `internal/platform` or `internal/modules`.
+4. `internal/platform` never imports a module.
+5. A module never imports another module. Modules talk through `contracts` and
+   through events.
+6. Every module owns exactly one PostgreSQL schema. There are **no**
+   cross-schema foreign keys and **no** cross-module joins.
+
+These rules are executable: `go test ./internal/archtest`.
+
+## Module map
+
+| Module | Owns | Depends on |
+| --- | --- | --- |
+| `org` | company and facility structure, facility timezone | — |
+| `party` | shared identity master (person/organisation) | `org` |
+| `pricing` | billable items, price lists, payer contracts | `org` |
+| `chargecapture` | clinical charge intents, unpriced queue | `org`, `party`, `pricing` |
+| `inventory` | items, batches, expiry, movements (FEFO) | `org` |
+| `ledger` | chart of accounts, journals, fiscal periods | `org` |
+| `billing` | invoices, invoice lines (AR lands here) | `org`, `party`, `chargecapture`, `ledger` |
+
+Planned, not created yet: `ap`, `treasury`, `claims`, `procurement`, `asset`,
+`workforce`.
+
+## Quickstart
+
+```sh
+go test ./...
+go run ./cmd/erp-api          # serves /healthz and /readyz on :8080
+go run ./cmd/erp-migrate -list
+```
+
+Development requests carry identity through headers while no OIDC verifier is
+wired: `X-Dev-Subject`, `X-Dev-Roles`, `X-Dev-Company`, `X-Dev-Facility`.
+
+## Status
+
+Skeleton: validated module graph, HTTP shell with the permission gate, migration
+planner, and the money/temporal primitives. **No database adapter yet**, so
+nothing is persisted; `erp-migrate -apply` refuses to run until the PostgreSQL
+store exists.
+
+## Open decisions
+
+- **License** — blocking for redistribution and for the integration boundary
+  with a permissively licensed clinical platform.
+- **OIDC provider and audience split** (clinical app vs ERP app).
+- **PostgreSQL adapter (pgx)** implementing `migrate.Store`, the outbox table,
+  and the audit table.
