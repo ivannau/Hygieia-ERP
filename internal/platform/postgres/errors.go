@@ -1,0 +1,58 @@
+package postgres
+
+import (
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/ivannau/hygieia-erp/internal/kernel/errs"
+)
+
+// SQLSTATE codes the adapter translates into domain kinds.
+const (
+	codeUniqueViolation     = "23505"
+	codeForeignKeyViolation = "23503"
+	codeCheckViolation      = "23514"
+	codeSerialization       = "40001"
+	codeDeadlock            = "40P01"
+)
+
+// MapError translates a driver error into the process error vocabulary. Anything
+// unrecognised is returned unchanged so the transport reports it as internal
+// rather than guessing a kind.
+func MapError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if isNoRows(err) {
+		return errs.Wrap(errs.KindNotFound, "storage.not_found", "row not found", err)
+	}
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return err
+	}
+	switch pgErr.Code {
+	case codeUniqueViolation:
+		return errs.Wrap(errs.KindConflict, "storage.unique_violation", "value already exists", err)
+	case codeForeignKeyViolation:
+		return errs.Wrap(errs.KindInvalid, "storage.foreign_key_violation", "referenced row does not exist", err)
+	case codeCheckViolation:
+		return errs.Wrap(errs.KindInvalid, "storage.check_violation", "value violates a database constraint", err)
+	case codeSerialization, codeDeadlock:
+		return errs.Wrap(errs.KindConflict, "storage.serialization_failure", "transaction must be retried", err)
+	default:
+		return err
+	}
+}
+
+// Retryable reports whether err is a serialization failure or a deadlock.
+func Retryable(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return pgErr.Code == codeSerialization || pgErr.Code == codeDeadlock
+}
+
+func isNoRows(err error) bool { return errors.Is(err, pgx.ErrNoRows) }

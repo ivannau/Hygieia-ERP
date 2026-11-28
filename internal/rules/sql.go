@@ -284,10 +284,29 @@ func hasSQLStatement(content string) bool {
 
 // sqlTextAllowed reports whether path may carry SQL string literals.
 func sqlTextAllowed(path string) bool {
-	return containsSegment(path, "repository") ||
+	if containsSegment(path, "repository") ||
 		containsSegment(path, "store") ||
 		containsSegment(path, "queries") ||
-		underPath(path, "internal/platform/migrate")
+		underPath(path, "internal/platform/migrate") {
+		return true
+	}
+	// A repository may live in one file rather than a package directory:
+	// repository.go, repository_write.go, repository_integration_test.go.
+	base := strings.TrimSuffix(packagePath(path), ".go")
+	for _, keyword := range []string{"repository", "store", "queries"} {
+		if base == keyword || strings.HasPrefix(base, keyword+"_") {
+			return true
+		}
+	}
+	return false
+}
+
+// packagePath returns the last slash-separated element of a repo-relative path.
+func packagePath(path string) string {
+	if index := strings.LastIndex(path, "/"); index >= 0 {
+		return path[index+1:]
+	}
+	return path
 }
 
 // stripSQLComment removes the line comment from one SQL line.

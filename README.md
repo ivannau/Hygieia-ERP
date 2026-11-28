@@ -43,6 +43,18 @@ internal/app/       composition root: the only place that lists concrete modules
 
 These rules are executable: `go test ./internal/archtest`.
 
+## Database
+
+`make test-integration` runs the repository tests against a real PostgreSQL
+database. Apply the module migrations first, then point `ERP_TEST_DSN` at it:
+
+```sh
+ERP_TEST_DSN='postgres://erp:erp@127.0.0.1:5552/erp?sslmode=disable' make test-integration
+```
+
+`make verify` compiles those tests but skips them, because they carry the
+`integration` build tag.
+
 ## Formal models
 
 `specs/` holds TLA+ models for the concurrent state machines: journal posting

@@ -1,4 +1,4 @@
-.PHONY: build test vet fmt tidy run-api run-worker migrate-list check rules specs verify
+.PHONY: build test vet fmt tidy run-api run-worker migrate-list check rules specs verify test-integration
 
 GO ?= go
 BIN ?= bin
@@ -33,6 +33,10 @@ check: vet test
 
 specs:
 	./scripts/tla.sh
+
+# Requires a migrated database and ERP_TEST_DSN; see README.md.
+test-integration:
+	$(GO) test -tags integration -race -count=1 ./internal/modules/...
 
 rules:
 	$(GO) run ./cmd/check-rules ./...

@@ -19,6 +19,7 @@ const (
 	KindConflict
 	KindForbidden
 	KindUnauthenticated
+	KindUnavailable
 )
 
 // String returns a stable token for logs and tests.
@@ -34,6 +35,8 @@ func (k Kind) String() string {
 		return "forbidden"
 	case KindUnauthenticated:
 		return "unauthenticated"
+	case KindUnavailable:
+		return "unavailable"
 	default:
 		return "internal"
 	}

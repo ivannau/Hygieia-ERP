@@ -4,3 +4,10 @@
 # entry that go.mod no longer requires is reported as a violation. `#` starts a
 # comment. The list is empty because the repository depends on the standard
 # library only.
+
+github.com/jackc/pgx/v5
+github.com/jackc/pgpassfile
+github.com/jackc/pgservicefile
+github.com/jackc/puddle/v2
+golang.org/x/sync
+golang.org/x/text
