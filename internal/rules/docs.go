@@ -14,6 +14,7 @@ import (
 
 const checkRulesEnforcement = "check-rules"
 
+// package-var-ok: read-only lookup table.
 var enforcementTokens = []string{"archtest", "registry", "migrate", checkRulesEnforcement, "go-test", "review"}
 
 // markdownRow is one data row of a Markdown table.

@@ -5,6 +5,7 @@ create schema if not exists billing;
 
 create table if not exists billing.invoice (
     id             text primary key,
+    version     bigint not null default 1,
     company_id     text not null,
     facility_id    text not null,
     encounter_ref  text,
@@ -18,6 +19,7 @@ create table if not exists billing.invoice (
 
 create table if not exists billing.invoice_line (
     id            text primary key,
+    version     bigint not null default 1,
     invoice_id    text not null references billing.invoice (id),
     charge_id     text not null,
     amount_minor  bigint not null check (amount_minor >= 0),

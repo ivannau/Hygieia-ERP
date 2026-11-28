@@ -12,6 +12,7 @@ import (
 	"time"
 )
 
+// package-var-ok: declared error sentinels, never reassigned.
 var (
 	// ErrNotACalendarDate marks an input that is not a YYYY-MM-DD calendar day.
 	ErrNotACalendarDate = errors.New("temporal: not a calendar date")

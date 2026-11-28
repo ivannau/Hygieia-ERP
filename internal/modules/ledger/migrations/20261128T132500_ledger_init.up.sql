@@ -6,6 +6,7 @@ create schema if not exists ledger;
 
 create table if not exists ledger.account (
     id          text primary key,
+    version     bigint not null default 1,
     company_id  text not null,
     code        text not null,
     name        text not null,
@@ -16,6 +17,7 @@ create table if not exists ledger.account (
 
 create table if not exists ledger.fiscal_period (
     company_id  text not null,
+    version     bigint not null default 1,
     period      text not null,
     status      text not null check (status in ('open', 'closed')),
     closed_at   timestamptz,

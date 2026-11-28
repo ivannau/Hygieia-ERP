@@ -5,6 +5,7 @@ create schema if not exists party;
 
 create table if not exists party.party (
     id            text primary key,
+    version     bigint not null default 1,
     company_id    text not null,
     facility_id   text not null,
     kind          text not null check (kind in ('person', 'organization')),

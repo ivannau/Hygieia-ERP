@@ -4,6 +4,7 @@ create schema if not exists inventory;
 
 create table if not exists inventory.item (
     id          text primary key,
+    version     bigint not null default 1,
     company_id  text not null,
     facility_id text not null,
     code        text not null,
@@ -15,6 +16,7 @@ create table if not exists inventory.item (
 
 create table if not exists inventory.batch (
     id          text primary key,
+    version     bigint not null default 1,
     item_id     text not null references inventory.item (id),
     lot         text not null,
     expires_on  date not null,

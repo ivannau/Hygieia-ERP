@@ -27,15 +27,23 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 | R-GO-010 | No external module dependency outside tools/deps.allow. | check-rules |
 | R-GO-011 | Banned imports: unsafe, math/rand, log, io/ioutil. | check-rules |
 | R-GO-012 | No context.Context stored in a struct field. | check-rules |
+| R-GO-013 | No mutable package-level state. | check-rules |
+| R-GO-014 | Module and contract errors are declared values. | check-rules |
+| R-GO-015 | Results that can hide an error are never discarded. | check-rules |
+| R-GO-016 | recover() appears only in the HTTP recovery middleware. | check-rules |
 | R-DATA-001 | Migrations are paired `<timestamp>_<slug>.up.sql` and `.down.sql`. | migrate |
 | R-DATA-002 | Up migrations contain no destructive DDL. | check-rules |
 | R-DATA-003 | timestamptz for timestamps, bigint minor units plus text currency for money. | check-rules |
 | R-DATA-004 | No cross-schema references and no search_path in SQL. | check-rules |
 | R-DATA-005 | SQL text lives only in repository, store, query, or migration code. | check-rules |
+| R-DATA-006 | Every mutable table has a `version` column and updates are optimistic. | check-rules |
+| R-DATA-007 | Append-only tables are never updated or deleted. | check-rules |
 | R-DOC-001 | The README module table matches the modules on disk. | check-rules |
 | R-DOC-002 | Every check-rules rule is implemented, and every implemented rule is documented. | check-rules |
 | R-TEST-001 | Tests contain no time.Sleep and no real network calls. | check-rules |
 | R-TEST-002 | Every check-rules rule has a fixture that triggers it. | go-test |
+| R-TEST-003 | Every repository update has a concurrency test. | review |
+| R-SPEC-001 | A modeled state machine changes its spec and mutant in the same commit. | review |
 | R-WORK-001 | Run make verify before claiming completion. | review |
 | R-WORK-002 | Stop and ask before changing a decision that needs human sign-off. | review |
 | R-WORK-003 | No speculative abstraction and no unrequested refactor. | review |
@@ -146,6 +154,26 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 **Why.** `Module.Start`, `Module.Stop`, `Recorder.Record`, `Store.Applied`, and `Decider.Allowed` all take `ctx` per call, so a stored context would outlive the request or startup phase it belongs to.
 **Comply.** Pass `ctx` down the call chain and store the logger, clock, or decider instead.
 
+### R-GO-013 — No mutable package state
+**Rule.** A package-level variable MUST be an error, a basic value, or `embed.FS`; any other type needs a `// package-var-ok: <reason>` annotation.
+**Why.** Shared mutable state is the cheapest way to introduce a data race and the hardest defect to reproduce later.
+**Comply.** Pass dependencies through constructors; keep lookup tables read-only and annotate them.
+
+### R-GO-014 — Module errors are declared
+**Rule.** Code under `internal/modules/` and `contracts/` MUST NOT build errors with `errors.New` or `fmt.Errorf`; it MUST return declared values from `errors.go`.
+**Why.** A declared error set can be mapped to a transport, tested, and documented; an inline string cannot.
+**Comply.** Declare the sentinel or typed error in `errors.go` and wrap it with `%w` where context is added.
+
+### R-GO-015 — No discarded results
+**Rule.** `_ = f()` where `f` returns a value MUST NOT appear unless annotated `// ignore-ok: <reason>`.
+**Why.** A dropped error is a silent failure path, and the annotation forces the reason to be reviewed.
+**Comply.** Handle the error, or annotate why it cannot be handled at that point.
+
+### R-GO-016 — recover only at the edge
+**Rule.** `recover()` MUST appear only in `internal/platform/httpapi/middleware.go`.
+**Why.** Recovery inside a domain function hides a panic and can leave a half-written transaction.
+**Comply.** Let the panic reach the HTTP middleware, which logs it and returns a 500.
+
 ## R-DATA
 
 ### R-DATA-001 — Paired migrations
@@ -173,6 +201,16 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 **Why.** `internal/platform/migrate` reads SQL only from module-embedded migration files and hands each `Version` to `migrate.Store`, and no HTTP handler or module engine in the tree holds a query.
 **Comply.** Add queries to the owning module's repository or store package, and keep `internal/platform/httpapi` and module engines free of SQL.
 
+### R-DATA-006 — Mutable tables carry a version
+**Rule.** Every table that is updated MUST have a `version bigint not null default 1` column, and updates MUST guard on it.
+**Why.** Concurrent requests that read then write silently lose one update, and no test reliably reproduces that after the fact.
+**Comply.** Add the column in the module migration and update with `where id = $1 and version = $2`, returning the new version; zero rows is a conflict.
+
+### R-DATA-007 — Append-only tables stay append-only
+**Rule.** `ledger.journal`, `ledger.journal_line`, and `inventory.movement` MUST NOT be updated or deleted.
+**Why.** Corrections are new rows, so history stays reconstructable and the audit trail cannot be rewritten.
+**Comply.** Post a reversing entry or a new movement; never edit the original row.
+
 ## R-DOC
 
 ### R-DOC-001 — README module map
@@ -196,6 +234,18 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 **Rule.** Every rule enforced by `check-rules` MUST have a fixture that violates it and a test asserting that the checker reports the violation.
 **Why.** `internal/archtest` records that a written rule decays while its test does not, and a checker without a failing fixture can stop matching without any test turning red.
 **Comply.** Add the violating snippet and the expected diagnostic to the `internal/rules` fixture table; `go test ./internal/rules` is the gate.
+
+### R-TEST-003 — Repository updates have a concurrency test
+**Rule.** A repository method that updates a versioned row MUST have a test that runs concurrent writers and asserts exactly one succeeds.
+**Why.** Optimistic concurrency that is never exercised regresses silently the first time someone writes a plain update.
+**Review question.** Does the diff add a concurrent update test for every new update path, and does it assert the conflict?
+
+## R-SPEC
+
+### R-SPEC-001 — Modeled state machines change their spec
+**Rule.** A change to a state machine covered by `specs/` MUST change the TLA+ model and its mutant in the same commit.
+**Why.** The model is the exhaustive argument that tests cannot make, and a stale model is worse than none.
+**Review question.** Does the diff change a modeled transition, and does `specs/` change with it, including a mutant that still fails?
 
 ## R-WORK
 

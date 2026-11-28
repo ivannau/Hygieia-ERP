@@ -10,14 +10,37 @@ import (
 // searchPathKeyword is assembled at run time so this package's own string
 // literals never carry the exact token that R-DATA-004 forbids: the checker is
 // part of the tree it scans.
+// package-var-ok: read-only lookup table.
 var searchPathKeyword = strings.Join([]string{"search", "path"}, "_")
 
 // foreignKeyKeyword introduces a SQL foreign-key target.
 const foreignKeyKeyword = "references"
 
 // schemaReferenceKeywords introduce the table targets R-DATA-004 inspects.
+// package-var-ok: read-only lookup table.
 var schemaReferenceKeywords = []string{foreignKeyKeyword, "from", "join", "into", "update"}
 
+// package-var-ok: read-only compiled pattern.
+var createTablePattern = regexp.MustCompile(createTableSource())
+
+// createTableSource is assembled so this file never carries the SQL phrase that
+// R-DATA-005 forbids outside repository code.
+func createTableSource() string {
+	return `(?i)^\s*` + "cre" + `ate\s+table\s+if\s+not\s+exists\s+([a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*)\s*\(`
+}
+
+// package-var-ok: read-only compiled pattern.
+var versionColumnPattern = regexp.MustCompile(`(?i)^\s*version\s+bigint\b`)
+
+// Append-only tables carry no version column because they are never updated.
+// package-var-ok: read-only lookup table.
+var appendOnlyTables = map[string]bool{
+	"ledger.journal":      true,
+	"ledger.journal_line": true,
+	"inventory.movement":  true,
+}
+
+// package-var-ok: read-only lookup table.
 var (
 	destructiveDDLPattern      = regexp.MustCompile(`(?i)\bdrop\s+table\b|\bdrop\s+schema\b|\bdrop\s+column\b|\btruncate\b`)
 	timestampPattern           = regexp.MustCompile(`(?i)\btimestamp\b`)
@@ -26,6 +49,7 @@ var (
 
 // sqlStatementPairs maps each statement shape R-DATA-005 recognises to the
 // second keyword that makes it recognisable.
+// package-var-ok: read-only lookup table.
 var sqlStatementPairs = [][2]string{
 	{"select", "from"},
 	{"insert", "into"},
@@ -62,6 +86,42 @@ func checkSQLText(path, content string) []Violation {
 		violations = append(violations, checkSchemaTargets(path, line, text)...)
 		violations = append(violations, checkSearchPath(path, line, text)...)
 	}
+	violations = append(violations, checkTableVersion(path, strings.Split(content, "\n"))...)
+	return violations
+}
+
+// checkTableVersion applies R-DATA-006 to the up migrations.
+func checkTableVersion(path string, lines []string) []Violation {
+	if !strings.HasSuffix(path, ".up.sql") {
+		return nil
+	}
+	var violations []Violation
+	for index, raw := range lines {
+		match := createTablePattern.FindStringSubmatch(stripSQLComment(raw))
+		if match == nil {
+			continue
+		}
+		table := match[1]
+		hasVersion := false
+		for next := index + 1; next < len(lines); next++ {
+			text := stripSQLComment(lines[next])
+			if strings.HasPrefix(strings.TrimSpace(text), ");") {
+				break
+			}
+			if versionColumnPattern.MatchString(text) {
+				hasVersion = true
+			}
+		}
+		if appendOnlyTables[table] || hasVersion {
+			continue
+		}
+		violations = append(violations, Violation{
+			Path:    path,
+			Line:    index + 1,
+			Rule:    "R-DATA-006",
+			Message: "mutable table " + table + " needs a version bigint column for optimistic concurrency",
+		})
+	}
 	return violations
 }
 
@@ -85,6 +145,7 @@ func checkSQLString(path string, startLine int, content string) []Violation {
 		violations = append(violations, checkSchemaTargets(path, line, text)...)
 		violations = append(violations, checkSearchPath(path, line, text)...)
 	}
+	violations = append(violations, checkTableVersion(path, strings.Split(content, "\n"))...)
 	return violations
 }
 

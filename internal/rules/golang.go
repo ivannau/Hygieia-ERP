@@ -11,8 +11,10 @@ import (
 
 const panicJustification = "panic-ok:"
 
+// package-var-ok: read-only lookup table.
 var bannedCommentMarkers = []string{"TODO", "FIXME", "XXX", "HACK", "nolint"}
 
+// package-var-ok: read-only lookup table.
 var bannedImports = []string{"unsafe", "math/rand", "log", "io/ioutil"}
 
 // goSource is one parsed Go file plus the lookups the rules need.
@@ -23,6 +25,7 @@ type goSource struct {
 	file        *ast.File
 	imports     map[string]string
 	panicOK     map[int]bool
+	ignoreOK    map[int]bool
 }
 
 // scanGoFile parses and checks one Go file.
@@ -64,13 +67,18 @@ func (g *goSource) index() {
 		g.imports[name] = importPath
 	}
 	g.panicOK = make(map[int]bool)
+	g.ignoreOK = make(map[int]bool)
 	for _, group := range g.file.Comments {
 		for _, comment := range group.List {
-			if !strings.Contains(comment.Text, panicJustification) {
-				continue
+			if strings.Contains(comment.Text, panicJustification) {
+				for line := g.line(comment.Pos()); line <= g.line(comment.End()); line++ {
+					g.panicOK[line] = true
+				}
 			}
-			for line := g.line(comment.Pos()); line <= g.line(comment.End()); line++ {
-				g.panicOK[line] = true
+			if strings.Contains(comment.Text, ignoreJustification) {
+				for line := g.line(comment.Pos()); line <= g.line(comment.End()); line++ {
+					g.ignoreOK[line] = true
+				}
 			}
 		}
 	}
@@ -101,6 +109,7 @@ func (g *goSource) check() []Violation {
 		}
 		return true
 	})
+	violations = append(violations, g.checkStrict()...)
 	return violations
 }
 

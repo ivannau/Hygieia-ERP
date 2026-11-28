@@ -101,6 +101,7 @@ func (r *Registry) Start(ctx context.Context) error {
 		if err := module.Start(ctx); err != nil {
 			stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			for i := len(r.started) - 1; i >= 0; i-- {
+				// ignore-ok: shutdown is best effort; the start error is what matters.
 				_ = r.started[i].Stop(stopCtx)
 			}
 			cancel()

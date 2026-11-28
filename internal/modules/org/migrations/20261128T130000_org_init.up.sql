@@ -5,6 +5,7 @@ create schema if not exists org;
 
 create table if not exists org.company (
     id          text primary key,
+    version     bigint not null default 1,
     code        text not null unique,
     name        text not null,
     created_at  timestamptz not null default now()
@@ -12,6 +13,7 @@ create table if not exists org.company (
 
 create table if not exists org.facility (
     id          text primary key,
+    version     bigint not null default 1,
     company_id  text not null references org.company (id),
     code        text not null,
     name        text not null,

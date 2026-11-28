@@ -4,6 +4,7 @@ create schema if not exists chargecapture;
 
 create table if not exists chargecapture.charge (
     id             text primary key,
+    version     bigint not null default 1,
     company_id     text not null,
     facility_id    text not null,
     encounter_ref  text not null,

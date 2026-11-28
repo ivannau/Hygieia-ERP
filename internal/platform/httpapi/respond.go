@@ -8,6 +8,7 @@ import (
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
+	// ignore-ok: the response is already committed; a write failure cannot be reported.
 	_ = json.NewEncoder(w).Encode(body)
 }
 

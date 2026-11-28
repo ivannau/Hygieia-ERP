@@ -4,6 +4,7 @@ create schema if not exists pricing;
 
 create table if not exists pricing.item (
     id           text primary key,
+    version     bigint not null default 1,
     company_id   text not null,
     facility_id  text not null,
     code         text not null,
@@ -16,6 +17,7 @@ create table if not exists pricing.item (
 
 create table if not exists pricing.price (
     id            text primary key,
+    version     bigint not null default 1,
     item_id       text not null references pricing.item (id),
     payer_code    text not null,
     amount_minor  bigint not null check (amount_minor >= 0),

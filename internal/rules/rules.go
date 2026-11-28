@@ -26,11 +26,14 @@ type Violation struct {
 }
 
 // Registry lists every rule identifier Scan implements, sorted by identifier.
+// package-var-ok: read-only lookup table.
 var Registry = []string{
 	"R-DATA-002",
 	"R-DATA-003",
 	"R-DATA-004",
 	"R-DATA-005",
+	"R-DATA-006",
+	"R-DATA-007",
 	"R-DOC-001",
 	"R-DOC-002",
 	"R-GO-001",
@@ -45,6 +48,10 @@ var Registry = []string{
 	"R-GO-010",
 	"R-GO-011",
 	"R-GO-012",
+	"R-GO-013",
+	"R-GO-014",
+	"R-GO-015",
+	"R-GO-016",
 	"R-TEST-001",
 }
 
