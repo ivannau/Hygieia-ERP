@@ -1,4 +1,6 @@
-// Package billing owns invoices: it groups priced charges for one payer, and the accounts-receivable open item plus the ledger posting are written in the same transaction.
+// Package billing owns invoices: it groups priced charges for one payer. This
+// slice serves draft invoice creation, reads, updates, issue, and void; payments,
+// the accounts-receivable open item, and ledger posting are not implemented yet.
 package billing
 
 import (
@@ -7,6 +9,10 @@ import (
 	"io/fs"
 
 	"github.com/ivannau/hygieia-erp/contracts"
+	"github.com/ivannau/hygieia-erp/internal/kernel/clock"
+	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
+	"github.com/ivannau/hygieia-erp/internal/platform/httpapi"
+	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
 )
 
 //go:embed migrations/*.sql
@@ -14,7 +20,23 @@ var migrationFS embed.FS
 
 // Module is the billing bounded context. It owns the "billing" PostgreSQL schema and
 // nothing else.
-type Module struct{}
+type Module struct {
+	routes []contracts.Route
+}
+
+// Deps carries the infrastructure the HTTP handlers need.
+type Deps struct {
+	Querier postgres.Querier
+	Shell   *httpapi.Shell
+	IDs     ids.Generator
+	Clock   clock.Clock
+}
+
+// WithHandlers returns a module that serves the invoice endpoints.
+func (m *Module) WithHandlers(deps Deps) *Module {
+	service := NewService(NewRepository(), deps.Querier, deps.IDs, deps.Clock)
+	return &Module{routes: invoiceRoutes(service, deps.Shell)}
+}
 
 // New returns the module.
 func New() *Module { return &Module{} }
@@ -42,12 +64,13 @@ func (m *Module) Migrations() fs.FS {
 func (m *Module) Permissions() []contracts.Permission {
 	return []contracts.Permission{
 		{Key: "billing.invoice.read", Description: "Read invoices"},
+		{Key: "billing.invoice.write", Description: "Create and maintain draft invoices"},
 		{Key: "billing.invoice.issue", Description: "Issue an invoice"},
 	}
 }
 
-// Routes stays empty until the first repository and handler land.
-func (m *Module) Routes() []contracts.Route { return nil }
+// Routes returns the endpoints this module contributes.
+func (m *Module) Routes() []contracts.Route { return m.routes }
 
 // Subscriptions stays empty until the first consumer lands.
 func (m *Module) Subscriptions() []contracts.Subscription { return nil }

@@ -323,7 +323,7 @@ If A2 is deferred, slices 1–2 ship without the diagnosis table and the submiss
 - **Nested diagnoses in the create body.** Rejected: a claim writer could add diagnosis codes without `claims.diagnosis.write`, bypassing the named-role gate.
 - **Diagnoses as a free-text field.** Rejected by the claim data class: system plus code only.
 - **`payer_party_id` instead of `payer_code`.** Rejected for consistency with `pricing.price` and `billing.invoice`; `party.party` is facility-scoped, while payer codes are already the cross-module payer reference.
-- **Claims as a read-only projection of billing invoices.** Rejected: billing has no read API yet, and submission/adjudication state is claims' own.
+- **Claims as a read-only projection of billing invoices.** Rejected: billing exposes no cross-module read port yet, and submission/adjudication state is claims' own.
 - **Payment state in claims.** Rejected: payment posting and AR belong to billing; claims ends at adjudication.
 
 ## 11. Open questions

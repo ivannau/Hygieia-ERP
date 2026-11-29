@@ -140,14 +140,15 @@ back to `policy.AllowAll`.
 The module graph, HTTP shell with the permission gate, migration planner, and
 money/temporal primitives are in place. A PostgreSQL adapter (pool, transaction
 manager, error mapping, retry of serialization failures) backs the `org`,
-`party`, `claims`, and `ledger` repositories. The `org`, `party`, and `claims`
-endpoints persist with optimistic concurrency and `ETag`/`If-Match`. The
-`claims` module serves draft claims, coded lines, role-gated diagnosis codes,
-submission, and adjudication. The `ledger` module serves chart-of-accounts
-entries and balanced journals as immutable resources, and opens and closes
-fiscal periods, guarding the close with `ETag`/`If-Match`. Every other
-permission still falls back to `policy.AllowAll`; billing and payment posting
-remain planned.
+`party`, `claims`, `ledger`, and `billing` repositories. The `org`, `party`,
+`claims`, and `billing` endpoints persist with optimistic concurrency and
+`ETag`/`If-Match`. The `claims` module serves draft claims, coded lines,
+role-gated diagnosis codes, submission, and adjudication. The `billing` module
+serves draft invoices and their lines, issue, and void; payments, accounts
+receivable, and ledger posting remain planned. The `ledger` module serves
+chart-of-accounts entries and balanced journals as immutable resources, and opens
+and closes fiscal periods, guarding the close with `ETag`/`If-Match`. Every other
+permission still falls back to `policy.AllowAll`.
 
 `/api/v1` answers failures with RFC 9457 `application/problem+json` and success
 with the resource itself; collections are `{items, next_cursor}` with keyset

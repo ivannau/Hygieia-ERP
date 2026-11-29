@@ -40,11 +40,13 @@ func Modules(deps Deps) []contracts.Module {
 	partyModule := party.New()
 	claimsModule := claims.New()
 	ledgerModule := ledger.New()
+	billingModule := billing.New()
 	if deps.Querier != nil {
 		orgModule = orgModule.WithHandlers(org.Deps{Querier: deps.Querier, Shell: deps.Shell, IDs: deps.IDs})
 		partyModule = partyModule.WithHandlers(party.Deps{Querier: deps.Querier, Shell: deps.Shell, IDs: deps.IDs})
 		claimsModule = claimsModule.WithHandlers(claims.Deps{Querier: deps.Querier, Shell: deps.Shell, IDs: deps.IDs, Clock: deps.Clock})
 		ledgerModule = ledgerModule.WithHandlers(ledger.Deps{Querier: deps.Querier, Shell: deps.Shell, IDs: deps.IDs})
+		billingModule = billingModule.WithHandlers(billing.Deps{Querier: deps.Querier, Shell: deps.Shell, IDs: deps.IDs, Clock: deps.Clock})
 	}
 	return []contracts.Module{
 		orgModule,
@@ -53,7 +55,7 @@ func Modules(deps Deps) []contracts.Module {
 		chargecapture.New(),
 		inventory.New(),
 		ledgerModule,
-		billing.New(),
+		billingModule,
 		claimsModule,
 	}
 }
