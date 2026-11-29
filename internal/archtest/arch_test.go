@@ -85,7 +85,7 @@ func TestDependencyRules(t *testing.T) {
 
 func TestExpectedModulesExist(t *testing.T) {
 	packages := listPackages(t)
-	wanted := []string{"org", "party", "pricing", "chargecapture", "inventory", "ledger", "billing"}
+	wanted := []string{"org", "party", "pricing", "chargecapture", "inventory", "ledger", "billing", "claims"}
 	for _, name := range wanted {
 		if _, exists := packages[moduleRoot+"/internal/modules/"+name]; !exists {
 			t.Errorf("module %q is missing from the composition", name)

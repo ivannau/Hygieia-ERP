@@ -89,8 +89,9 @@ must never weaken one.
 | `inventory` | items, batches, expiry, movements (FEFO) | `org` |
 | `ledger` | chart of accounts, journals, fiscal periods | `org` |
 | `billing` | invoices, invoice lines (AR lands here) | `org`, `party`, `chargecapture`, `ledger` |
+| `claims` | claim submission and adjudication (coded diagnoses) | `org`, `party` |
 
-Planned, not created yet: `ap`, `treasury`, `claims`, `procurement`, `asset`,
+Planned, not created yet: `ap`, `treasury`, `procurement`, `asset`,
 `workforce`.
 
 ## Topology

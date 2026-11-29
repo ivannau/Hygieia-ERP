@@ -8,6 +8,7 @@ import (
 	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
 	"github.com/ivannau/hygieia-erp/internal/modules/billing"
 	"github.com/ivannau/hygieia-erp/internal/modules/chargecapture"
+	"github.com/ivannau/hygieia-erp/internal/modules/claims"
 	"github.com/ivannau/hygieia-erp/internal/modules/inventory"
 	"github.com/ivannau/hygieia-erp/internal/modules/ledger"
 	"github.com/ivannau/hygieia-erp/internal/modules/org"
@@ -43,5 +44,6 @@ func Modules(deps Deps) []contracts.Module {
 		inventory.New(),
 		ledger.New(),
 		billing.New(),
+		claims.New(),
 	}
 }
