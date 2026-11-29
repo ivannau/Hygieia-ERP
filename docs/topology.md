@@ -111,6 +111,15 @@ roles see amounts, coded items, and claim codes; diagnosis codes require a named
 role. Whether coded diagnoses may be stored, and which roles may see them, is an
 open decision needing sign-off; minimum-necessary and break-glass are `[planned]`.
 
+**Idempotency records.** `platform.idempotency` stores, per POST, the class, a
+frozen scope digest, the client-chosen key, the tenant pair, a keyed HMAC
+fingerprint, and the response. A `business` row keeps its body for 24 hours; a
+body-less `money` row keeps status and `Location`/`ETag` only. Subject, issuer,
+method, and path are never stored. The tenant pair is retained for the tombstone
+horizon (30 days business, 365 money) because every operational row carries its
+scope; the sweep nulls the body and content type and purges the row at the end
+of the horizon. Only platform code reads the table.
+
 **Retention and deletion.** Financial records follow ERP retention; clinical
 retention is the platform's. Platform deletion never deletes ERP financial records;
 it marks the reference inactive. Merge or unmerge rebinds the projection, is never

@@ -105,7 +105,11 @@ DATABASE_URL='postgres://erp:erp@127.0.0.1:5552/erp?sslmode=disable' \
 go run ./cmd/erp-migrate -list
 ```
 
-`erp-api` needs `DATABASE_URL`; `/readyz` reports the database it is connected to.
+`erp-api` needs `DATABASE_URL` and `IDEMPOTENCY_FINGERPRINT_KEY` (base64, at
+least 32 bytes; generate with `openssl rand -base64 32`). In development an
+unset key falls back to the fixed development key, which is rejected outside
+development. `erp-worker` needs `DATABASE_URL` and runs the idempotency
+retention sweep every hour. `/readyz` reports the database it is connected to.
 Apply migrations with the runner, which records them in
 `platform.schema_migrations` and refuses an out-of-order file:
 

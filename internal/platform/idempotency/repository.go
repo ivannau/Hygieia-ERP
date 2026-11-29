@@ -104,3 +104,46 @@ func (r *Repository) Complete(ctx context.Context, q postgres.Querier, id string
 	}
 	return nil
 }
+
+const tombstoneSQL = `
+	update platform.idempotency
+	   set tombstoned_at = now(),
+	       response_body = null,
+	       response_content_type = '',
+	       version = version + 1
+	 where id in (
+	       select id
+	         from platform.idempotency
+	        where completed_at is not null
+	          and tombstoned_at is null
+	          and response_expires_at <= now()
+	        limit $1
+	          for update skip locked)`
+
+const purgeSQL = `
+	delete from platform.idempotency
+	 where id in (
+	       select id
+	         from platform.idempotency
+	        where expires_at <= now()
+	        limit $1
+	          for update skip locked)`
+
+// TombstoneBatch redacts up to limit expired responses. The state CAS
+// (tombstoned_at is null) is the guard; a version constant is not.
+func (r *Repository) TombstoneBatch(ctx context.Context, q postgres.Querier, limit int) (int64, error) {
+	tag, err := q.Exec(ctx, tombstoneSQL, limit)
+	if err != nil {
+		return 0, postgres.MapError(err)
+	}
+	return tag.RowsAffected(), nil
+}
+
+// PurgeBatch deletes up to limit rows whose tombstone horizon has passed.
+func (r *Repository) PurgeBatch(ctx context.Context, q postgres.Querier, limit int) (int64, error) {
+	tag, err := q.Exec(ctx, purgeSQL, limit)
+	if err != nil {
+		return 0, postgres.MapError(err)
+	}
+	return tag.RowsAffected(), nil
+}

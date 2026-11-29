@@ -12,9 +12,12 @@ import (
 	"time"
 
 	"github.com/ivannau/hygieia-erp/internal/app"
+	"github.com/ivannau/hygieia-erp/internal/kernel/clock"
 	"github.com/ivannau/hygieia-erp/internal/kernel/config"
 	"github.com/ivannau/hygieia-erp/internal/kernel/registry"
+	"github.com/ivannau/hygieia-erp/internal/platform/idempotency"
 	"github.com/ivannau/hygieia-erp/internal/platform/obs"
+	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
 )
 
 func main() {
@@ -28,13 +31,26 @@ func run() error {
 	cfg := config.Load(os.Environ())
 	logger := obs.NewLogger(cfg.String("LOG_LEVEL", "info"))
 
+	dsn, err := cfg.Required("DATABASE_URL")
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := postgres.Open(ctx, dsn)
+	if err != nil {
+		return fmt.Errorf("database: %w", err)
+	}
+	defer pool.Close()
+
+	sweeper := idempotency.NewSweeper(postgres.NewTxManager(pool), idempotency.NewRepository(), clock.System{}, logger)
+	go sweeper.Run(ctx, time.Hour)
+
 	modules, err := registry.New(app.Modules(app.Deps{}))
 	if err != nil {
 		return fmt.Errorf("module graph: %w", err)
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	if err := modules.Start(ctx); err != nil {
 		return fmt.Errorf("start modules: %w", err)

@@ -33,6 +33,7 @@ func (g *goSource) checkAPI() []Violation {
 	violations = append(violations, g.checkNoOffset()...)
 	violations = append(violations, g.checkDeclaredCodes()...)
 	violations = append(violations, g.checkNoLocalization()...)
+	violations = append(violations, g.checkStoredWriter()...)
 	return violations
 }
 
@@ -130,6 +131,27 @@ func (g *goSource) checkModuleResponseHelpers() []Violation {
 		if ok && selector.Sel.Name == "WriteJSON" {
 			violations = append(violations, g.at(call.Pos(), "R-API-005",
 				"handlers must use WriteResource or WriteCollection"))
+		}
+		return true
+	})
+	return violations
+}
+
+// checkStoredWriter applies R-API-005 to the replay writer.
+func (g *goSource) checkStoredWriter() []Violation {
+	if strings.HasPrefix(g.path, "internal/platform/httpapi/") {
+		return nil
+	}
+	var violations []Violation
+	ast.Inspect(g.file, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		selector, ok := call.Fun.(*ast.SelectorExpr)
+		if ok && selector.Sel.Name == "WriteStored" {
+			violations = append(violations, g.at(call.Pos(), "R-API-005",
+				"WriteStored is shell-only; handlers use WriteResource or WriteCollection"))
 		}
 		return true
 	})

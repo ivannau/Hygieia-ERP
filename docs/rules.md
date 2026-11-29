@@ -85,7 +85,7 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 ### R-API-005 — One success shape
 **Rule.** Handlers MUST emit success through `WriteResource` or `WriteCollection`; a collection MUST be `{items, next_cursor}` and never a bare array.
 **Why.** A bare array cannot grow a cursor or a count later without breaking every client.
-**Comply.** Call the shell helper; do not encode JSON in a handler.
+**Comply.** Call the shell helper; do not encode JSON in a handler. The shell alone writes a stored response through `WriteStored`, because a replay must return the stored bytes.
 
 ### R-API-006 — Keyset collections
 **Rule.** A collection MUST page by keyset cursor with `limit` 50 default and 200 maximum; `OFFSET` and `COUNT(*)` MUST NOT appear in list paths.
@@ -93,9 +93,9 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 **Comply.** Order by a unique key, read `limit + 1`, and encode the last row in the cursor.
 
 ### R-API-007 — Idempotent POST
-**Rule.** A `POST` MUST carry `Idempotency-Key`; a replay MUST return the stored response and be marked. Until the platform store exists, no endpoint may claim replay safety.
-**Why.** A retried create with no key duplicates the record, and parties have no natural key to catch it.
-**Review question.** Does every POST path require the key, and does the record commit in the same transaction as the mutation?
+**Rule.** Every `POST` route MUST declare an idempotency class, and a request MUST carry `Idempotency-Key`. The record MUST commit in the same transaction as the mutation. A replay returns the stored response and is marked; a `business` class replays the full body, a body-less class replays status with `Location`/`ETag` only.
+**Why.** A retried create with no key duplicates the record, and parties have no natural key to catch it; a record written after the commit re-executes after a crash.
+**Review question.** Does every POST route have a class, does the claim precede the command in the same transaction, and does a replay stay within the full scope? Promotion to `check-rules` needs its own fixture; the registry class check and the route-graph test are the mechanical gate today.
 
 ### R-API-008 — Declared codes only
 **Rule.** A client-visible code MUST be a declared literal matching `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`, and `storage.*` MUST NOT escape the adapter.
@@ -266,7 +266,7 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 ### R-DATA-006 — Mutable tables carry a version
 **Rule.** Every table that is updated MUST have a `version bigint not null default 1` column, and updates MUST guard on it.
 **Why.** Concurrent requests that read then write silently lose one update, and no test reliably reproduces that after the fact.
-**Comply.** Add the column in the module migration and update with `where id = $1 and version = $2`, returning the new version; zero rows is a conflict.
+**Comply.** Add the column in the module migration and update with `where id = $1 and version = $2`, returning the new version; zero rows is a conflict. One exemption: a bounded, set-based, state-CAS maintenance sweep over a platform-owned table (the idempotency tombstone) may update without a version predicate, because a backfilled version must not make a redaction skip.
 
 ### R-DATA-007 — Append-only tables stay append-only
 **Rule.** `ledger.journal`, `ledger.journal_line`, and `inventory.movement` MUST NOT be updated or deleted.
