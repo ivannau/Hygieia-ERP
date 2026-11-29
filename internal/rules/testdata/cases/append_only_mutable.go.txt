@@ -1,0 +1,6 @@
+package fixture
+
+const (
+	fiscalPeriodUpdate = "update ledger.fiscal_period set status = 'closed', closed_at = now() where company_id = $1"
+	accountUpdate      = "update ledger.account set name = $2 where id = $1"
+)

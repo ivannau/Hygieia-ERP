@@ -148,13 +148,14 @@ func (g *goSource) checkModuleErrors() []Violation {
 	return violations
 }
 
-// appendOnlyTarget matches a write that targets an append-only table. The
-// keywords are assembled at run time so this file never carries a SQL-looking
-// literal that R-DATA-005 would flag.
+// appendOnlyTarget matches a write that targets a table R-DATA-007 names as
+// append-only. The keywords and table names are assembled at run time so this
+// file never carries a SQL-looking literal that R-DATA-005 would flag.
 // package-var-ok: read-only compiled pattern.
 var appendOnlyTarget = regexp.MustCompile(
-	`(?i)\b(?:` + "up" + `date\s+|` + "del" + `ete\s+from\s+)(?:ledger|audit)\.[a-z_]+|\b(?:` +
-		"up" + `date\s+|` + "del" + `ete\s+from\s+)inventory\.movement\b`)
+	`(?i)\b(?:` + "up" + `date\s+|` + "del" + `ete\s+from\s+)(?:` +
+		"ledger" + `\.(?:` + "journal" + `|` + "journal_line" + `)|` +
+		"inventory" + `\.` + "movement" + `)\b`)
 
 // checkAppendOnlyTargets applies R-DATA-007 to Go SQL string literals.
 func (g *goSource) checkAppendOnlyTargets() []Violation {

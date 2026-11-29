@@ -1,0 +1,7 @@
+package fixture
+
+const (
+	journalUpdate     = "update ledger.journal set source = 'x' where id = 'x'"
+	journalLineUpdate = "update ledger.journal_line set currency = 'USD' where id = 'x'"
+	journalDelete     = "delete from ledger.journal where id = 'x'"
+)

@@ -465,6 +465,43 @@ func TestRuleDATA005SQLPlacement(t *testing.T) {
 	}
 }
 
+// TestRuleDATA007AppendOnlyTargets pins the table set R-DATA-007 names. A
+// fiscal period and an account are mutable, so updating them is clean; a
+// journal, a journal line, and an inventory movement are append-only, so a
+// write to one stays rejected.
+func TestRuleDATA007AppendOnlyTargets(t *testing.T) {
+	t.Run("mutable ledger tables are clean", func(t *testing.T) {
+		root := writeTree(t, map[string]string{
+			"internal/modules/ledger/repository.go": readCase(t, "append_only_mutable.go.txt"),
+		})
+		if found := ruleViolations(t, root, "R-DATA-007"); len(found) != 0 {
+			t.Fatalf("R-DATA-007 violations = %v, want none for mutable ledger tables", found)
+		}
+	})
+	t.Run("append-only tables stay rejected", func(t *testing.T) {
+		root := writeTree(t, map[string]string{
+			"internal/modules/ledger/repository.go":    readCase(t, "append_only_ledger.go.txt"),
+			"internal/modules/inventory/repository.go": readCase(t, "append_only_movement.go.txt"),
+		})
+		found := ruleViolations(t, root, "R-DATA-007")
+		byPath := make(map[string]int, len(found))
+		for _, violation := range found {
+			byPath[violation.Path]++
+		}
+		if got := byPath["internal/modules/ledger/repository.go"]; got != 3 {
+			t.Fatalf("ledger R-DATA-007 violations = %d, want 3: %v", got, found)
+		}
+		if got := byPath["internal/modules/inventory/repository.go"]; got != 1 {
+			t.Fatalf("inventory R-DATA-007 violations = %d, want 1: %v", got, found)
+		}
+	})
+	t.Run("existing fixture stays red", func(t *testing.T) {
+		if found := ruleViolations(t, filepath.Join(fixtureRoot, "R-DATA-007"), "R-DATA-007"); len(found) == 0 {
+			t.Fatal("the R-DATA-007 fixture no longer triggers the rule")
+		}
+	})
+}
+
 // readmeTable renders a README module table.
 func readmeTable(rows ...string) string {
 	var builder strings.Builder
