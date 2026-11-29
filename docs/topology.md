@@ -12,7 +12,7 @@ about this repository.
 ## Status
 
 No profile concept exists today: one deployment serves every facility, and
-`internal/app/app.go` compiles in seven modules the registry starts together.
+`internal/app/app.go` compiles in eight modules the registry starts together.
 `contracts.Module` declares `ID`, `Schema`, `Requires`, `Migrations`, `Permissions`,
 `Routes`, `Subscriptions`, `Start`, and `Stop` — it has no `Capabilities()`. The
 registry validates schemas, dependencies, permission keys, and routes, not
@@ -69,7 +69,7 @@ platform's; employment is workforce.
 | Pricing, price lists, payer contracts | authoritative (`pricing`) | absent | authoritative | ERP |
 | Charge capture | authoritative (`chargecapture`) | absent | authoritative | ERP |
 | Invoicing, AR | authoritative (`billing`) | absent | authoritative | ERP |
-| Claims | `[planned]` | absent | `[planned]` | ERP |
+| Claims | authoritative (`claims`) | absent | authoritative (`claims`) | ERP |
 | Company, facility, and facility timezone | authoritative (`org`) | absent | authoritative | ERP |
 | General ledger and fiscal period close | authoritative (`ledger`) | absent | authoritative | ERP |
 | Document numbering and sequences | `[planned]` | absent | `[planned]` | ERP |
@@ -106,10 +106,13 @@ FHIR extension. `[planned]`
 truth.
 
 **Claim data class.** ERP stores claim-required coded diagnoses as billing data:
-system plus code only, never narrative, results, notes, or attachments. Finance
-roles see amounts, coded items, and claim codes; diagnosis codes require a named
-role. Whether coded diagnoses may be stored, and which roles may see them, is an
-open decision needing sign-off; minimum-necessary and break-glass are `[planned]`.
+system plus code only, never narrative, results, notes, or attachments. Draft
+claim headers and lines are served today; diagnosis reads and writes are gated by
+`claims.diagnosis.read` and `claims.diagnosis.write`. Mapping those permission
+keys to a named role is still a deployment policy task: `policy.AllowAll` grants
+every permission today, so diagnosis access is not role-enforced yet.
+Minimum-necessary and break-glass are `[planned]`. Submission and adjudication
+remain `[planned]`.
 
 **Idempotency records.** `platform.idempotency` stores, per POST, the class, a
 frozen scope digest, the client-chosen key, the tenant pair, a keyed HMAC
@@ -242,7 +245,7 @@ tables — is rejected. One missing predicate would cross institutions, and
 per-institution backup, export, deletion, retention, and migration windows would
 become application features instead of database operations. One database per
 institution also keeps the one-schema-per-module design intact: a pooled cell
-holds N databases identical to a self-hosted one, not N times seven schemas.
+holds N databases identical to a self-hosted one, not N times eight schemas.
 `[planned]`
 
 Three seams make pooled hosting a deployment choice rather than a rewrite: a

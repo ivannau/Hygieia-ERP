@@ -21,6 +21,8 @@ type claimAPI interface {
 	Get(ctx context.Context, scope contracts.TenantScope, id string) (*Claim, error)
 	List(ctx context.Context, scope contracts.TenantScope, limit int, afterCreatedAt, afterID string) ([]Claim, error)
 	Update(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64, input Input) (*Claim, error)
+	GetDiagnoses(ctx context.Context, scope contracts.TenantScope, id string) (*DiagnosisSet, error)
+	ReplaceDiagnoses(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64, input []DiagnosisInput) (*DiagnosisSet, error)
 }
 
 type claimPayload struct {
@@ -39,6 +41,16 @@ type linePayload struct {
 	AmountMinor int64  `json:"amount_minor"`
 	Currency    string `json:"currency"`
 	SourceRef   string `json:"source_ref"`
+}
+
+type diagnosisPayload struct {
+	System  string `json:"system"`
+	Code    string `json:"code"`
+	Primary bool   `json:"primary"`
+}
+
+type diagnosisSetPayload struct {
+	Diagnoses []diagnosisPayload `json:"diagnoses"`
 }
 
 type claimSummaryBody struct {
@@ -75,6 +87,19 @@ type claimLineBody struct {
 type claimBody struct {
 	claimSummaryBody
 	Lines []claimLineBody `json:"lines"`
+}
+
+type diagnosisSetBody struct {
+	ClaimID   string          `json:"claim_id"`
+	Version   int64           `json:"version"`
+	Diagnoses []diagnosisBody `json:"diagnoses"`
+}
+
+type diagnosisBody struct {
+	Sequence int    `json:"sequence"`
+	System   string `json:"system"`
+	Code     string `json:"code"`
+	Primary  bool   `json:"primary"`
 }
 
 func toClaimInput(payload claimPayload) Input {
@@ -138,6 +163,34 @@ func toClaimBody(claim *Claim) claimBody {
 	return claimBody{claimSummaryBody: toClaimSummary(claim), Lines: lines}
 }
 
+// toDiagnosisInputs keeps only the caller-controlled diagnosis fields.
+func toDiagnosisInputs(payload diagnosisSetPayload) []DiagnosisInput {
+	inputs := make([]DiagnosisInput, 0, len(payload.Diagnoses))
+	for _, diagnosis := range payload.Diagnoses {
+		inputs = append(inputs, DiagnosisInput{
+			System:  diagnosis.System,
+			Code:    diagnosis.Code,
+			Primary: diagnosis.Primary,
+		})
+	}
+	return inputs
+}
+
+// toDiagnosisSetBody renders the public diagnosis resource: the claim version
+// and the ordered codes, never the stored row identities or timestamps.
+func toDiagnosisSetBody(set *DiagnosisSet) diagnosisSetBody {
+	diagnoses := make([]diagnosisBody, 0, len(set.Diagnoses))
+	for _, diagnosis := range set.Diagnoses {
+		diagnoses = append(diagnoses, diagnosisBody{
+			Sequence: diagnosis.Sequence,
+			System:   diagnosis.System,
+			Code:     diagnosis.Code,
+			Primary:  diagnosis.Primary,
+		})
+	}
+	return diagnosisSetBody{ClaimID: set.ClaimID, Version: set.Version, Diagnoses: diagnoses}
+}
+
 // utcTime normalises an optional instant so the response offset is stable.
 func utcTime(value *time.Time) *time.Time {
 	if value == nil {
@@ -162,6 +215,8 @@ func claimRoutes(api claimAPI, shell *httpapi.Shell) []contracts.Route {
 		{Method: http.MethodPost, Pattern: claimRoute, Permission: "claims.claim.write", Idempotency: contracts.IdempotencyMoney, Handler: handleCreateClaim(api, shell)},
 		{Method: http.MethodGet, Pattern: claimRoute + "/{id}", Permission: "claims.claim.read", Handler: handleGetClaim(api)},
 		{Method: http.MethodPut, Pattern: claimRoute + "/{id}", Permission: "claims.claim.write", Handler: handleUpdateClaim(api, shell)},
+		{Method: http.MethodGet, Pattern: claimRoute + "/{id}/diagnoses", Permission: "claims.diagnosis.read", Handler: handleGetClaimDiagnoses(api)},
+		{Method: http.MethodPut, Pattern: claimRoute + "/{id}/diagnoses", Permission: "claims.diagnosis.write", Handler: handleReplaceClaimDiagnoses(api, shell)},
 	}
 }
 
@@ -276,6 +331,53 @@ func handleUpdateClaim(api claimAPI, shell *httpapi.Shell) http.Handler {
 				return httpapi.Result{}, err
 			}
 			return httpapi.Result{Status: http.StatusOK, Body: toClaimBody(updated), Version: updated.Version}, nil
+		})
+	})
+}
+
+func handleGetClaimDiagnoses(api claimAPI) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scope, ok, err := scopeOf(r)
+		if !ok {
+			httpapi.WriteProblem(w, r, err)
+			return
+		}
+		set, err := api.GetDiagnoses(r.Context(), scope, r.PathValue("id"))
+		if err != nil {
+			httpapi.WriteProblem(w, r, err)
+			return
+		}
+		httpapi.WriteResource(w, r, http.StatusOK, toDiagnosisSetBody(set), set.Version)
+	})
+}
+
+func handleReplaceClaimDiagnoses(api claimAPI, shell *httpapi.Shell) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scope, ok, err := scopeOf(r)
+		if !ok {
+			httpapi.WriteProblem(w, r, err)
+			return
+		}
+		version, err := httpapi.IfMatchVersion(r)
+		if errors.Is(err, httpapi.ErrPreconditionRequired) {
+			httpapi.WriteProblemStatus(w, r, http.StatusPreconditionRequired, "http.precondition_required", "If-Match is required for this request.")
+			return
+		}
+		if err != nil {
+			httpapi.WriteProblemStatus(w, r, http.StatusBadRequest, "http.precondition_invalid", "If-Match must carry a row version.")
+			return
+		}
+		id := r.PathValue("id")
+		shell.Run(w, r, func(ctx context.Context, q postgres.Querier, body []byte) (httpapi.Result, error) {
+			var payload diagnosisSetPayload
+			if err := httpapi.DecodeBody(body, &payload); err != nil {
+				return httpapi.Result{}, err
+			}
+			set, err := api.ReplaceDiagnoses(ctx, q, scope, id, version, toDiagnosisInputs(payload))
+			if err != nil {
+				return httpapi.Result{}, err
+			}
+			return httpapi.Result{Status: http.StatusOK, Body: toDiagnosisSetBody(set), Version: set.Version}, nil
 		})
 	})
 }

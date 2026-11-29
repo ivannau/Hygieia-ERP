@@ -65,8 +65,8 @@ func ValidateClaim(claim Claim) error {
 }
 
 // ValidateDiagnoses checks a replacement diagnosis list: exactly one primary,
-// a system and code on every entry, and no repeated system plus code. The
-// server assigns sequence from the submitted order, so this function never
+// a system and code on every entry, and no repeated trimmed system plus code.
+// The server assigns sequence from the submitted order, so this function never
 // renumbers and never trusts a client-supplied sequence. It is pure.
 func ValidateDiagnoses(diagnoses []ClaimDiagnosis) error {
 	var fields []errs.Field
@@ -83,7 +83,7 @@ func ValidateDiagnoses(diagnoses []ClaimDiagnosis) error {
 		if strings.TrimSpace(diagnosis.Code) == "" {
 			fields = append(fields, errs.Field{Pointer: pointer + "/code", Code: "claims.diagnosis.code_required"})
 		}
-		key := diagnosis.System + "\x00" + diagnosis.Code
+		key := strings.TrimSpace(diagnosis.System) + "\x00" + strings.TrimSpace(diagnosis.Code)
 		if seen[key] {
 			fields = append(fields, errs.Field{Pointer: pointer, Code: "claims.diagnosis.duplicate"})
 		}

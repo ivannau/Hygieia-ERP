@@ -94,6 +94,26 @@ func claimReplacementBodyJSON(patientID string) string {
 		patientID)
 }
 
+func diagnosisReplacementBodyJSON() string {
+	return `{"diagnoses":[{"system":"ICD-10","code":"A09","primary":true},` +
+		`{"system":"ICD-10","code":"E86","primary":false}]}`
+}
+
+type diagnosisSetResponse struct {
+	ClaimID   string          `json:"claim_id"`
+	Version   int64           `json:"version"`
+	Diagnoses []diagnosisBody `json:"diagnoses"`
+}
+
+func decodeDiagnosisSetResponse(t *testing.T, recorder *httptest.ResponseRecorder) diagnosisSetResponse {
+	t.Helper()
+	var body diagnosisSetResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatalf("diagnosis body is not JSON: %v", err)
+	}
+	return body
+}
+
 type claimResponse struct {
 	ID           string          `json:"id"`
 	Version      int64           `json:"version"`
@@ -390,4 +410,101 @@ func TestUpdateClaimIfMatchPrecedenceThroughShell(t *testing.T) {
 			t.Fatalf("code = %q", got)
 		}
 	})
+}
+
+// TestDiagnosesThroughShell drives the real shell, service, repository, and
+// database: the claim ETag guards the diagnosis replacement, the replacement
+// bumps the version, and the claim resource stays free of diagnoses.
+func TestDiagnosesThroughShell(t *testing.T) {
+	pool := testPool(t)
+	mux := integrationClaimMux(t, pool)
+	patientID := "party-" + ids.New().New()
+
+	created := httptest.NewRecorder()
+	mux.ServeHTTP(created, claimCreateRequest(claimRoute, "it-"+ids.New().New(), claimBodyJSON(patientID, 1250000), "req-create"))
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201: %s", created.Code, created.Body.String())
+	}
+	location := created.Header().Get("Location")
+	claimID := claimIDFromLocation(t, location)
+	t.Cleanup(func() { deleteClaimByID(t, pool, claimID) })
+	diagnosesURL := location + "/diagnoses"
+
+	before := httptest.NewRecorder()
+	mux.ServeHTTP(before, claimScopedRequest(http.MethodGet, location, "", "", "req-get-claim-before"))
+	if before.Code != http.StatusOK {
+		t.Fatalf("claim get status = %d, want 200: %s", before.Code, before.Body.String())
+	}
+	if strings.Contains(before.Body.String(), "diagnoses") {
+		t.Fatalf("claim resource exposes diagnoses: %s", before.Body.String())
+	}
+
+	replaced := httptest.NewRecorder()
+	mux.ServeHTTP(replaced, claimScopedRequest(http.MethodPut, diagnosesURL, diagnosisReplacementBodyJSON(), `"v1"`, "req-put-diagnoses"))
+	if replaced.Code != http.StatusOK {
+		t.Fatalf("replace status = %d, want 200: %s", replaced.Code, replaced.Body.String())
+	}
+	if got := replaced.Header().Get("ETag"); got != `"v2"` {
+		t.Fatalf("replace etag = %q, want \"v2\"", got)
+	}
+	written := decodeDiagnosisSetResponse(t, replaced)
+	if written.ClaimID != claimID || written.Version != 2 || len(written.Diagnoses) != 2 {
+		t.Fatalf("written set = %+v", written)
+	}
+	if got := written.Diagnoses[0]; got.Sequence != 1 || got.System != "ICD-10" || got.Code != "A09" || !got.Primary {
+		t.Fatalf("first written diagnosis = %+v", got)
+	}
+	if got := written.Diagnoses[1]; got.Sequence != 2 || got.Code != "E86" || got.Primary {
+		t.Fatalf("second written diagnosis = %+v", got)
+	}
+
+	read := httptest.NewRecorder()
+	mux.ServeHTTP(read, claimScopedRequest(http.MethodGet, diagnosesURL, "", "", "req-get-diagnoses"))
+	if read.Code != http.StatusOK {
+		t.Fatalf("diagnosis get status = %d, want 200: %s", read.Code, read.Body.String())
+	}
+	if got := read.Header().Get("ETag"); got != `"v2"` {
+		t.Fatalf("diagnosis get etag = %q, want \"v2\"", got)
+	}
+	loaded := decodeDiagnosisSetResponse(t, read)
+	if loaded.ClaimID != claimID || loaded.Version != 2 || len(loaded.Diagnoses) != len(written.Diagnoses) {
+		t.Fatalf("loaded set = %+v", loaded)
+	}
+	for index := range written.Diagnoses {
+		if loaded.Diagnoses[index] != written.Diagnoses[index] {
+			t.Fatalf("diagnosis %d = %+v, want %+v", index, loaded.Diagnoses[index], written.Diagnoses[index])
+		}
+	}
+
+	after := httptest.NewRecorder()
+	mux.ServeHTTP(after, claimScopedRequest(http.MethodGet, location, "", "", "req-get-claim-after"))
+	if after.Code != http.StatusOK {
+		t.Fatalf("claim after status = %d, want 200: %s", after.Code, after.Body.String())
+	}
+	if got := after.Header().Get("ETag"); got != `"v2"` {
+		t.Fatalf("claim after etag = %q, want \"v2\"", got)
+	}
+	if strings.Contains(after.Body.String(), "diagnoses") {
+		t.Fatalf("claim resource exposes diagnoses: %s", after.Body.String())
+	}
+	claimAfter := decodeClaimResponse(t, after)
+	if claimAfter.Version != 2 || claimAfter.ClaimedMinor != 1250000 || len(claimAfter.Lines) != 1 {
+		t.Fatalf("claim after diagnosis write = %+v", claimAfter)
+	}
+
+	stale := httptest.NewRecorder()
+	mux.ServeHTTP(stale, claimScopedRequest(http.MethodPut, diagnosesURL, diagnosisReplacementBodyJSON(), `"v1"`, "req-put-diagnoses-stale"))
+	if stale.Code != http.StatusPreconditionFailed {
+		t.Fatalf("stale replace status = %d, want 412: %s", stale.Code, stale.Body.String())
+	}
+	if got := problemCode(t, stale); got != "claims.claim.version_conflict" {
+		t.Fatalf("stale replace code = %q", got)
+	}
+
+	final := httptest.NewRecorder()
+	mux.ServeHTTP(final, claimScopedRequest(http.MethodGet, diagnosesURL, "", "", "req-get-diagnoses-final"))
+	finalSet := decodeDiagnosisSetResponse(t, final)
+	if finalSet.Version != 2 || len(finalSet.Diagnoses) != 2 {
+		t.Fatalf("stale replace changed the set: %+v", finalSet)
+	}
 }

@@ -30,17 +30,21 @@ func TestMapWriteErrorHidesStorageCodes(t *testing.T) {
 		{name: "deadlock", err: &pgconn.PgError{Code: "40P01"}, retryable: true, passThrough: true},
 		{
 			name: "retry exhausted",
-			// The transaction manager builds this shape after a retryable
-			// failure outlives its retry budget.
-			err:  &errs.Error{Kind: errs.KindUnavailable, Code: "storage.retry_exhausted", Message: "retries exhausted"},
-			want: ErrUnavailable,
+			// postgres.TxManager.Run builds this shape after a retryable
+			// failure outlives its retry budget: a declared platform code with
+			// the last driver error wrapped for logs, never a storage.* code.
+			err: errs.Wrap(errs.KindUnavailable, "service.unavailable",
+				"The transaction could not be completed; retry later.",
+				&pgconn.PgError{Code: "40001"}),
+			retryable:   true,
+			passThrough: true,
 		},
 		{
 			name: "other storage code",
 			err:  &errs.Error{Kind: errs.KindNotFound, Code: "storage.not_found", Message: "row not found"},
 			want: ErrWriteConflict,
 		},
-		{name: "non-storage error", err: postgres.ErrLockTimeout, want: postgres.ErrLockTimeout, passThrough: true},
+		{name: "non-storage error", err: postgres.ErrLockTimeout, passThrough: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -49,7 +53,7 @@ func TestMapWriteErrorHidesStorageCodes(t *testing.T) {
 				if !postgres.Retryable(got) {
 					t.Fatalf("mapWriteError(%v) = %v, want a retryable error", test.err, got)
 				}
-			} else if !errors.Is(got, test.want) {
+			} else if test.want != nil && !errors.Is(got, test.want) {
 				t.Fatalf("mapWriteError(%v) = %v, want %v", test.err, got, test.want)
 			}
 			var classified *errs.Error

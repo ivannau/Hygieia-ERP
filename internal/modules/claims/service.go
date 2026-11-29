@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/ivannau/hygieia-erp/contracts"
 	"github.com/ivannau/hygieia-erp/internal/kernel/errs"
@@ -31,6 +32,14 @@ type LineInput struct {
 	AmountMinor int64
 	Currency    string
 	SourceRef   string
+}
+
+// DiagnosisInput carries one caller-controlled coded diagnosis. The server
+// assigns its identifier and its one-based sequence from the submitted order.
+type DiagnosisInput struct {
+	System  string
+	Code    string
+	Primary bool
 }
 
 // Service runs claim commands inside the caller's tenant scope. The caller
@@ -121,6 +130,45 @@ func (s *Service) Update(ctx context.Context, q postgres.Querier, scope contract
 		return nil, err
 	}
 	return claim, nil
+}
+
+// GetDiagnoses loads one claim's coded diagnoses and claim version inside the
+// scope.
+func (s *Service) GetDiagnoses(ctx context.Context, scope contracts.TenantScope, id string) (*DiagnosisSet, error) {
+	return s.repository.GetDiagnoses(ctx, s.querier, scope.CompanyID, scope.FacilityID, id)
+}
+
+// ReplaceDiagnoses replaces a draft claim's coded diagnoses when version is
+// still current. It trims the submitted system and code before validation and
+// storage, assigns each row its server identity and one-based sequence from the
+// submitted order, and returns the set at the bumped claim version.
+func (s *Service) ReplaceDiagnoses(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64, input []DiagnosisInput) (*DiagnosisSet, error) {
+	diagnoses := make([]ClaimDiagnosis, 0, len(input))
+	for index, item := range input {
+		diagnoses = append(diagnoses, ClaimDiagnosis{
+			ID:       s.generator.New(),
+			ClaimID:  id,
+			System:   strings.TrimSpace(item.System),
+			Code:     strings.TrimSpace(item.Code),
+			Sequence: index + 1,
+			Primary:  item.Primary,
+		})
+	}
+	if err := ValidateDiagnoses(diagnoses); err != nil {
+		return nil, err
+	}
+	claim := &Claim{
+		ID:         id,
+		Version:    version,
+		CompanyID:  scope.CompanyID,
+		FacilityID: scope.FacilityID,
+		Status:     StatusDraft,
+	}
+	replaced, err := s.repository.ReplaceDiagnoses(ctx, q, claim, diagnoses)
+	if err != nil {
+		return nil, err
+	}
+	return &DiagnosisSet{ClaimID: id, Version: replaced, Diagnoses: diagnoses}, nil
 }
 
 // buildLines assigns each submitted line its server identity and position and

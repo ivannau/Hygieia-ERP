@@ -73,6 +73,35 @@ func freshLineIDs(claim *Claim) {
 	}
 }
 
+// diagnosisGuard is the claim identity and version that guards one diagnosis
+// replacement.
+func diagnosisGuard(claim *Claim, version int64) *Claim {
+	return &Claim{
+		ID:         claim.ID,
+		Version:    version,
+		CompanyID:  claim.CompanyID,
+		FacilityID: claim.FacilityID,
+		Status:     StatusDraft,
+	}
+}
+
+// newDiagnosisSet builds a replacement list with server identities and one-based
+// sequence; the first entry is primary when primary is true.
+func newDiagnosisSet(primary bool, codes ...string) []ClaimDiagnosis {
+	generator := ids.New()
+	diagnoses := make([]ClaimDiagnosis, 0, len(codes))
+	for index, code := range codes {
+		diagnoses = append(diagnoses, ClaimDiagnosis{
+			ID:       generator.New(),
+			System:   "ICD-10",
+			Code:     code,
+			Sequence: index + 1,
+			Primary:  primary && index == 0,
+		})
+	}
+	return diagnoses
+}
+
 func TestClaimLifecycle(t *testing.T) {
 	pool := testPool(t)
 	repository := NewRepository()
@@ -368,6 +397,293 @@ func TestClaimNegativeAmountMapsToValidationError(t *testing.T) {
 	}
 }
 
+func TestDiagnosisReplaceAndGet(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("diagnoses")
+	t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+
+	claim := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	empty, err := repository.GetDiagnoses(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("get empty diagnoses: %v", err)
+	}
+	if empty.ClaimID != claim.ID || empty.Version != 1 || len(empty.Diagnoses) != 0 {
+		t.Fatalf("empty set = %+v", empty)
+	}
+
+	first := newDiagnosisSet(true, "A09", "E86")
+	version, err := repository.ReplaceDiagnoses(ctx, pool.Querier(), diagnosisGuard(claim, 1), first)
+	if err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	if version != 2 {
+		t.Fatalf("version = %d, want 2", version)
+	}
+	for index := range first {
+		if first[index].Version != 1 || first[index].CreatedAt.IsZero() || first[index].ClaimID != claim.ID {
+			t.Fatalf("stored diagnosis %d = %+v", index, first[index])
+		}
+	}
+
+	loaded, err := repository.GetDiagnoses(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("get diagnoses: %v", err)
+	}
+	if loaded.ClaimID != claim.ID || loaded.Version != 2 || len(loaded.Diagnoses) != 2 {
+		t.Fatalf("loaded set = %+v", loaded)
+	}
+	for index, want := range first {
+		if loaded.Diagnoses[index].ID != want.ID {
+			t.Fatalf("diagnosis %d id = %q, want %q", index, loaded.Diagnoses[index].ID, want.ID)
+		}
+	}
+	if got := loaded.Diagnoses[0]; got.Sequence != 1 || got.System != "ICD-10" || got.Code != "A09" || !got.Primary {
+		t.Fatalf("first diagnosis = %+v", got)
+	}
+	if got := loaded.Diagnoses[1]; got.Sequence != 2 || got.Code != "E86" || got.Primary {
+		t.Fatalf("second diagnosis = %+v", got)
+	}
+
+	aggregate, err := repository.Get(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("get claim: %v", err)
+	}
+	if aggregate.Version != 2 {
+		t.Fatalf("claim version = %d, want 2", aggregate.Version)
+	}
+	if len(aggregate.Diagnoses) != 0 {
+		t.Fatalf("claim aggregate carries diagnoses: %+v", aggregate.Diagnoses)
+	}
+
+	second := newDiagnosisSet(true, "Z00")
+	version, err = repository.ReplaceDiagnoses(ctx, pool.Querier(), diagnosisGuard(claim, 2), second)
+	if err != nil {
+		t.Fatalf("second replace: %v", err)
+	}
+	if version != 3 {
+		t.Fatalf("second version = %d, want 3", version)
+	}
+	replaced, err := repository.GetDiagnoses(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("get replaced diagnoses: %v", err)
+	}
+	if replaced.Version != 3 || len(replaced.Diagnoses) != 1 || replaced.Diagnoses[0].Code != "Z00" {
+		t.Fatalf("replaced set = %+v", replaced)
+	}
+	for _, diagnosis := range replaced.Diagnoses {
+		if diagnosis.ID == first[0].ID || diagnosis.ID == first[1].ID {
+			t.Fatalf("replacement kept an old diagnosis row: %+v", diagnosis)
+		}
+	}
+}
+
+func TestDiagnosisReplaceRejectsStaleVersion(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("diagnosis-stale")
+	t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+
+	claim := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	first := newDiagnosisSet(true, "A09", "E86")
+	if _, err := repository.ReplaceDiagnoses(ctx, pool.Querier(), diagnosisGuard(claim, 1), first); err != nil {
+		t.Fatalf("first replace: %v", err)
+	}
+
+	stale := newDiagnosisSet(true, "Z00")
+	if _, err := repository.ReplaceDiagnoses(ctx, pool.Querier(), diagnosisGuard(claim, 1), stale); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("stale replace err = %v, want ErrVersionConflict", err)
+	}
+
+	loaded, err := repository.GetDiagnoses(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("get diagnoses: %v", err)
+	}
+	if loaded.Version != 2 || len(loaded.Diagnoses) != 2 || loaded.Diagnoses[0].Code != "A09" {
+		t.Fatalf("stale replace changed the set: %+v", loaded)
+	}
+}
+
+func TestDiagnosisReplaceRejectsNonDraft(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("diagnosis-status")
+	t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+
+	claim := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	markClaimSubmitted(t, pool, claim.ID)
+
+	if _, err := repository.ReplaceDiagnoses(ctx, pool.Querier(), diagnosisGuard(claim, 1), newDiagnosisSet(true, "A09")); !errors.Is(err, ErrStatusConflict) {
+		t.Fatalf("non-draft replace err = %v, want ErrStatusConflict", err)
+	}
+	loaded, err := repository.GetDiagnoses(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("get diagnoses: %v", err)
+	}
+	if loaded.Version != 1 || len(loaded.Diagnoses) != 0 {
+		t.Fatalf("non-draft replace changed the set: %+v", loaded)
+	}
+}
+
+func TestDiagnosisConcurrentReplaceAppliesOnce(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("diagnosis-concurrent")
+	t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+
+	claim := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	const writers = 8
+	candidates := make([][]ClaimDiagnosis, writers)
+	results := make([]error, writers)
+	var group sync.WaitGroup
+	for position := 0; position < writers; position++ {
+		candidate := newDiagnosisSet(true, fmt.Sprintf("Z%02d", position))
+		candidates[position] = candidate
+		group.Add(1)
+		go func(position int) {
+			defer group.Done()
+			_, results[position] = repository.ReplaceDiagnoses(ctx, pool.Querier(), diagnosisGuard(claim, 1), candidates[position])
+		}(position)
+	}
+	group.Wait()
+
+	winner := -1
+	conflicted := 0
+	for position, err := range results {
+		switch {
+		case err == nil:
+			winner = position
+		case errors.Is(err, ErrVersionConflict):
+			conflicted++
+		default:
+			t.Fatalf("writer %d error = %v", position, err)
+		}
+	}
+	if winner < 0 {
+		t.Fatal("no writer succeeded")
+	}
+	if conflicted != writers-1 {
+		t.Fatalf("conflicted = %d, want %d", conflicted, writers-1)
+	}
+
+	final, err := repository.GetDiagnoses(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("get diagnoses: %v", err)
+	}
+	if final.Version != 2 {
+		t.Fatalf("final version = %d, want 2", final.Version)
+	}
+	if len(final.Diagnoses) != 1 || final.Diagnoses[0].Code != candidates[winner][0].Code {
+		t.Fatalf("final diagnoses = %+v, want writer %d's code %q", final.Diagnoses, winner, candidates[winner][0].Code)
+	}
+}
+
+func TestDiagnosisCrossTenantIsolation(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("diagnosis-tenant-a")
+	otherCompanyID, otherFacilityID := uniqueScope("diagnosis-tenant-b")
+	t.Cleanup(func() {
+		deleteClaimsForScope(t, pool, companyID, facilityID)
+		deleteClaimsForScope(t, pool, otherCompanyID, otherFacilityID)
+	})
+
+	claim := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := repository.ReplaceDiagnoses(ctx, pool.Querier(), diagnosisGuard(claim, 1), newDiagnosisSet(true, "A09")); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+
+	if _, err := repository.GetDiagnoses(ctx, pool.Querier(), otherCompanyID, otherFacilityID, claim.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-tenant get err = %v, want ErrNotFound", err)
+	}
+	foreign := &Claim{
+		ID:         claim.ID,
+		Version:    2,
+		CompanyID:  otherCompanyID,
+		FacilityID: otherFacilityID,
+		Status:     StatusDraft,
+	}
+	if _, err := repository.ReplaceDiagnoses(ctx, pool.Querier(), foreign, newDiagnosisSet(true, "Z00")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-tenant replace err = %v, want ErrNotFound", err)
+	}
+	own, err := repository.GetDiagnoses(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("own get: %v", err)
+	}
+	if own.Version != 2 || len(own.Diagnoses) != 1 || own.Diagnoses[0].Code != "A09" {
+		t.Fatalf("cross-tenant replace changed the set: %+v", own)
+	}
+}
+
+// TestDiagnosisWriteConstraintsMapToDeclaredErrors proves the diagnosis unique
+// constraints are reported as the declared claim write conflict, never as
+// storage.*.
+func TestDiagnosisWriteConstraintsMapToDeclaredErrors(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+
+	t.Run("duplicate system and code", func(t *testing.T) {
+		companyID, facilityID := uniqueScope("diagnosis-duplicate")
+		t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+		claim := newClaimFixture(companyID, facilityID)
+		if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		duplicates := []ClaimDiagnosis{
+			{ID: ids.New().New(), System: "ICD-10", Code: "A09", Sequence: 1, Primary: true},
+			{ID: ids.New().New(), System: "ICD-10", Code: "A09", Sequence: 2},
+		}
+		_, err := repository.ReplaceDiagnoses(ctx, pool.Querier(), diagnosisGuard(claim, 1), duplicates)
+		if !errors.Is(err, ErrWriteConflict) {
+			t.Fatalf("duplicate err = %v, want ErrWriteConflict", err)
+		}
+		var classified *errs.Error
+		if !errors.As(err, &classified) || classified.Code != "claims.claim.write_conflict" {
+			t.Fatalf("duplicate code = %v, want claims.claim.write_conflict", classified)
+		}
+	})
+
+	t.Run("two primary diagnoses", func(t *testing.T) {
+		companyID, facilityID := uniqueScope("diagnosis-primary")
+		t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+		claim := newClaimFixture(companyID, facilityID)
+		if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		diagnoses := []ClaimDiagnosis{
+			{ID: ids.New().New(), System: "ICD-10", Code: "A09", Sequence: 1, Primary: true},
+			{ID: ids.New().New(), System: "ICD-10", Code: "E86", Sequence: 2, Primary: true},
+		}
+		_, err := repository.ReplaceDiagnoses(ctx, pool.Querier(), diagnosisGuard(claim, 1), diagnoses)
+		if !errors.Is(err, ErrWriteConflict) {
+			t.Fatalf("two primaries err = %v, want ErrWriteConflict", err)
+		}
+	})
+}
+
 func TestClaimCrossTenantIsolation(t *testing.T) {
 	pool := testPool(t)
 	repository := NewRepository()
@@ -549,6 +865,12 @@ func deleteClaimsForScope(t *testing.T, pool *postgres.Pool, companyID, facility
 	t.Helper()
 	ctx := context.Background()
 	if _, err := pool.Querier().Exec(ctx, `
+		delete from claims.claim_diagnosis
+		 where claim_id in (select id from claims.claim where company_id = $1 and facility_id = $2)`,
+		companyID, facilityID); err != nil {
+		t.Logf("cleanup claim diagnoses: %v", err)
+	}
+	if _, err := pool.Querier().Exec(ctx, `
 		delete from claims.claim_line
 		 where claim_id in (select id from claims.claim where company_id = $1 and facility_id = $2)`,
 		companyID, facilityID); err != nil {
@@ -563,6 +885,9 @@ func deleteClaimsForScope(t *testing.T, pool *postgres.Pool, companyID, facility
 func deleteClaimByID(t *testing.T, pool *postgres.Pool, id string) {
 	t.Helper()
 	ctx := context.Background()
+	if _, err := pool.Querier().Exec(ctx, "delete from claims.claim_diagnosis where claim_id = $1", id); err != nil {
+		t.Logf("cleanup claim diagnoses %s: %v", id, err)
+	}
 	if _, err := pool.Querier().Exec(ctx, "delete from claims.claim_line where claim_id = $1", id); err != nil {
 		t.Logf("cleanup claim lines %s: %v", id, err)
 	}

@@ -100,7 +100,8 @@ Planned, not created yet: `ap`, `treasury`, `procurement`, `asset`,
 alone; `unified` runs both with exactly one authoritative owner per capability.
 [docs/topology.md](docs/topology.md) is the normative plan for the profiles, the
 ownership matrix, the FHIR surface rule, and the transition to `unified`; claims
-there are marked `[planned]` until implemented.
+ownership there is authoritative for draft claims and coded diagnoses, while
+submission and adjudication remain `[planned]`.
 
 ## Quickstart
 
@@ -132,7 +133,9 @@ The module graph, HTTP shell with the permission gate, migration planner, and
 money/temporal primitives are in place. A PostgreSQL adapter (pool, transaction
 manager, error mapping, retry of serialization failures) backs the `org` and
 `party` repositories, whose endpoints persist with optimistic concurrency and
-`ETag`/`If-Match`.
+`ETag`/`If-Match`. The `claims` module serves draft claims, coded lines, and
+permission-gated diagnosis codes; claim submission and adjudication remain
+planned.
 
 `/api/v1` answers failures with RFC 9457 `application/problem+json` and success
 with the resource itself; collections are `{items, next_cursor}` with keyset

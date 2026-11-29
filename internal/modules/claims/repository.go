@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/ivannau/hygieia-erp/internal/kernel/errs"
 	"github.com/ivannau/hygieia-erp/internal/kit/temporal"
@@ -91,6 +92,63 @@ func (r *Repository) Get(ctx context.Context, q postgres.Querier, companyID, fac
 	return claim, nil
 }
 
+// GetDiagnoses loads one claim's coded diagnoses inside a tenant scope. The
+// header and its diagnoses are read in one statement so a concurrent
+// replacement cannot pair one version's header with another version's
+// diagnoses. A claim without diagnoses still yields its identifier and version.
+func (r *Repository) GetDiagnoses(ctx context.Context, q postgres.Querier, companyID, facilityID, id string) (*DiagnosisSet, error) {
+	rows, err := q.Query(ctx, `
+		select c.id, c.version, d.id, d.version, d.system, d.code, d.sequence,
+		       d.primary_diagnosis, d.created_at
+		  from claims.claim c
+		  left join claims.claim_diagnosis d on d.claim_id = c.id
+		 where c.id = $1 and c.company_id = $2 and c.facility_id = $3
+		 order by d.sequence`, id, companyID, facilityID)
+	if err != nil {
+		return nil, postgres.MapError(err)
+	}
+	defer rows.Close()
+	var set *DiagnosisSet
+	for rows.Next() {
+		if set == nil {
+			set = &DiagnosisSet{}
+		}
+		var (
+			diagnosisID      *string
+			diagnosisVersion *int64
+			system           *string
+			code             *string
+			sequence         *int
+			primary          *bool
+			createdAt        *time.Time
+		)
+		if err := rows.Scan(&set.ClaimID, &set.Version, &diagnosisID, &diagnosisVersion,
+			&system, &code, &sequence, &primary, &createdAt); err != nil {
+			return nil, postgres.MapError(err)
+		}
+		if diagnosisID == nil {
+			continue
+		}
+		set.Diagnoses = append(set.Diagnoses, ClaimDiagnosis{
+			ID:        *diagnosisID,
+			Version:   *diagnosisVersion,
+			ClaimID:   set.ClaimID,
+			System:    *system,
+			Code:      *code,
+			Sequence:  *sequence,
+			Primary:   *primary,
+			CreatedAt: *createdAt,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, postgres.MapError(err)
+	}
+	if set == nil {
+		return nil, ErrNotFound
+	}
+	return set, nil
+}
+
 // List returns at most limit claims of one tenant scope ordered by creation
 // time, newest first, starting after the cursor position. The caller reads one
 // extra row to detect a further page.
@@ -157,6 +215,49 @@ func (r *Repository) Update(ctx context.Context, q postgres.Querier, claim *Clai
 		return mapWriteError(err)
 	}
 	return r.insertLines(ctx, q, claim)
+}
+
+// ReplaceDiagnoses replaces a draft claim's coded diagnoses when the caller's
+// version is current. The guarded header update bumps the claim version, so the
+// same entity tag protects the header, its lines, and its diagnoses; the
+// replacement rows carry the server identifiers and one-based order the service
+// assigned. A zero-row update distinguishes an absent claim, a stale version,
+// and a status that no longer allows editing.
+func (r *Repository) ReplaceDiagnoses(ctx context.Context, q postgres.Querier, claim *Claim, diagnoses []ClaimDiagnosis) (int64, error) {
+	var version int64
+	err := q.QueryRow(ctx, `
+		update claims.claim
+		   set version = version + 1,
+		       updated_at = now()
+		 where id = $1 and company_id = $2 and facility_id = $3 and version = $4 and status = 'draft'
+		returning version`,
+		claim.ID, claim.CompanyID, claim.FacilityID, claim.Version,
+	).Scan(&version)
+	if postgres.IsNoRows(err) {
+		return 0, r.explainUpdateConflict(ctx, q, claim)
+	}
+	if err != nil {
+		return 0, mapWriteError(err)
+	}
+	if _, err := q.Exec(ctx, `delete from claims.claim_diagnosis where claim_id = $1`, claim.ID); err != nil {
+		return 0, mapWriteError(err)
+	}
+	for index := range diagnoses {
+		diagnosis := &diagnoses[index]
+		diagnosis.ClaimID = claim.ID
+		err := q.QueryRow(ctx, `
+			insert into claims.claim_diagnosis (
+				id, claim_id, system, code, sequence, primary_diagnosis)
+			values ($1, $2, $3, $4, $5, $6)
+			returning version, created_at`,
+			diagnosis.ID, claim.ID, diagnosis.System, diagnosis.Code, diagnosis.Sequence,
+			diagnosis.Primary,
+		).Scan(&diagnosis.Version, &diagnosis.CreatedAt)
+		if err != nil {
+			return 0, mapWriteError(err)
+		}
+	}
+	return version, nil
 }
 
 // scanClaim reads one header row and parses its civil service dates.

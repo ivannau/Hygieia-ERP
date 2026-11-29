@@ -87,3 +87,12 @@ type ClaimDiagnosis struct {
 	Primary   bool
 	CreatedAt time.Time
 }
+
+// DiagnosisSet is one claim's coded diagnoses together with the claim header
+// version that guards them. The claim version is the entity tag for both the
+// diagnosis read and the diagnosis write; a diagnosis replacement bumps it.
+type DiagnosisSet struct {
+	ClaimID   string
+	Version   int64
+	Diagnoses []ClaimDiagnosis
+}
