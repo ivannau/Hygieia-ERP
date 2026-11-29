@@ -336,3 +336,27 @@ These do not block the first release; each is a later decision or a documented l
 - Whether claim lines link to invoices, charges, or both once billing/chargecapture expose read ports.
 - Whether a claim submission needs a durable audit entry and an outbox event; the connector is not wired.
 - Whether a claim needs an external `ClaimResponse` reference in addition to `payer_claim_ref`.
+
+## 12. Payment posting context (planned)
+
+Claims ends at adjudication. Payment posting belongs to billing/AR and the ledger; the claims module must not invent a second payment ledger.
+
+In the `clinical` profile the platform owns its `ClaimResponse` adjudication and `PaymentReconciliation` remittance records and ERP is not deployed. In `unified`, before the cutover watermark the platform owns its own records; after the watermark ERP owns claims/AR and the platform records are frozen historical references (`docs/topology.md`). ERP keeps references and the minimum financial context, never a copy of the FHIR resource or clinical narrative.
+
+A future payment posting must carry:
+
+- Payer code.
+- External `ClaimResponse` reference: payer identifier system and value, raw FHIR outcome (`queued`, `complete`, `partial`, `error`) and the derived adjudication state (`pending`, `accepted`, `partial`, `rejected`), total submitted and total benefit, payment amount and currency, reconciled at.
+- External `PaymentReconciliation` reference: payment identifier system and value, payment date, amount and currency, reconciliation state (`unmatched`, `partial`, `reconciled`, `overpaid`), expected amount, signed variance.
+- ERP claim id.
+
+Ownership boundary: the design recommends billing/AR as the payment-record owner and ledger-poster; claims keeps the claim/adjudication register; the platform owns the FHIR `ClaimResponse`/`PaymentReconciliation` records in `clinical` and in `unified` before cutover, and they are frozen historical references in `unified` after it. The final payment-record owner remains an open decision below. A connector or projection is planned; no direct FHIR ingestion is implemented here.
+
+Open decisions:
+
+- Owner of the payment record: billing/AR recommended; confirm before implementation.
+- How a pre-cutover platform `ClaimResponse`/`PaymentReconciliation` reference is marked historical and reconciled at the watermark.
+- Duplicate detection key.
+- Whether ingestion is direct FHIR or a connector.
+
+Context sources are the platform documents `phase_2_claim_response_adjudication_engine.md`, `phase_2_payment_reconciliation_remittance_engine.md`, `phase_2_claim_submission_orchestration_engine.md`, and `invoice_posting_claim_preparation_engine.md` in the sibling repository.

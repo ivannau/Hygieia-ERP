@@ -103,6 +103,8 @@ ownership matrix, the FHIR surface rule, and the transition to `unified`; claims
 ownership there is authoritative for draft claims, coded diagnoses, submission,
 adjudication, and void. Claim diagnosis reads and writes are restricted to a
 configured role; payment posting and a payer connector remain `[planned]`.
+Payment posting design context lives in [docs/claims-design.md](docs/claims-design.md)
+and remains `[planned]`.
 
 ## Quickstart
 
@@ -175,5 +177,5 @@ prints the plan without a database.
 
 - **License** — recommended `AGPL-3.0-only` with a contributor agreement, applied
   only on the owner's explicit confirmation.
-- **PostgreSQL adapter (pgx)** implementing `migrate.Store`, the outbox table,
-  and the audit table.
+- **Transactional outbox and audit persistence** — the pgx adapter and
+  `migrate.Store` exist; transactional outbox and audit persistence remain open.

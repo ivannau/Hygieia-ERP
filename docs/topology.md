@@ -20,11 +20,12 @@ capability ownership.
 
 There is no connector, no FHIR client, and no projection store beyond
 `party.party.external_ref` and the `encounter_ref` columns on `chargecapture.charge`
-and `billing.invoice`; no persistence either: `migrate` has a `Store` port and no
-database adapter. `/readyz` returns a fixed body, `docs/rules.md` has no
-single-authority rule, and identity is development headers; policy requires a
-configured role for claim diagnoses and falls back to `AllowAll` for every other
-permission.
+and `billing.invoice`. The migration ledger persists through
+`internal/platform/migrate/pgstore`, which `erp-migrate` wires; `/readyz` pings the
+database when `erp-api` supplies the pool; outbox and audit persistence remain
+`[planned]`. `docs/rules.md` has no single-authority rule, and identity is
+development headers; policy requires a configured role for claim diagnoses and
+falls back to `AllowAll` for every other permission.
 Everything later is `[planned]` unless it cites these primitives; today's runtime
 is office-shaped only in having no peer.
 
@@ -114,7 +115,9 @@ reads and writes are gated by `claims.diagnosis.read` and
 (default `claims-reviewer`) and deny when the configured list is empty. Every
 other permission still falls back to `policy.AllowAll`. Minimum-necessary and
 break-glass are `[planned]`. A payer connector and FHIR `Claim`/`ClaimResponse`
-are `[planned]`.
+are `[planned]`. Payment posting is not claims: in `unified` after the cutover
+watermark, the platform's `ClaimResponse`/`PaymentReconciliation` are frozen
+historical reads; ERP keeps the reference and billing/ledger posts; `[planned]`.
 
 **Idempotency records.** `platform.idempotency` stores, per POST, the class, a
 frozen scope digest, the client-chosen key, the tenant pair, a keyed HMAC
