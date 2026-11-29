@@ -15,7 +15,9 @@ import (
 	"github.com/ivannau/hygieia-erp/internal/kernel/config"
 	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
 	"github.com/ivannau/hygieia-erp/internal/kernel/registry"
+	"github.com/ivannau/hygieia-erp/internal/platform/audit"
 	"github.com/ivannau/hygieia-erp/internal/platform/httpapi"
+	"github.com/ivannau/hygieia-erp/internal/platform/idempotency"
 	"github.com/ivannau/hygieia-erp/internal/platform/obs"
 	"github.com/ivannau/hygieia-erp/internal/platform/policy"
 	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
@@ -51,9 +53,21 @@ func run() error {
 	}
 	defer pool.Close()
 
+	tx := postgres.NewTxManager(pool)
+	fingerprintKey := cfg.String("IDEMPOTENCY_FINGERPRINT_KEY", "")
+	if devMode && fingerprintKey == "" {
+		fingerprintKey = idempotency.DevelopmentKey
+	}
+	fingerprints, err := idempotency.NewFingerprinter(fingerprintKey, devMode)
+	if err != nil {
+		return err
+	}
+	shell := httpapi.NewShell(tx, idempotency.NewRepository(), fingerprints, ids.New(), logger,
+		&audit.LogRecorder{Logger: logger})
+
 	modules, err := registry.New(app.Modules(app.Deps{
 		Querier: pool.Querier(),
-		Tx:      postgres.NewTxManager(pool),
+		Shell:   shell,
 		IDs:     ids.New(),
 	}))
 	if err != nil {

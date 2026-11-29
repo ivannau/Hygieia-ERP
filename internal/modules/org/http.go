@@ -8,6 +8,7 @@ import (
 
 	"github.com/ivannau/hygieia-erp/contracts"
 	"github.com/ivannau/hygieia-erp/internal/platform/httpapi"
+	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
 )
 
 const companyRoute = "/api/v1/org/companies"
@@ -15,10 +16,10 @@ const companyRoute = "/api/v1/org/companies"
 // companyAPI is the handler-facing surface of Service, so transport tests need
 // no database.
 type companyAPI interface {
-	CreateCompany(ctx context.Context, code, name string) (*Company, error)
+	CreateCompany(ctx context.Context, q postgres.Querier, code, name string) (*Company, error)
 	GetCompany(ctx context.Context, id string) (*Company, error)
 	ListCompanies(ctx context.Context, limit int, afterCode, afterID string) ([]Company, error)
-	UpdateCompany(ctx context.Context, id string, version int64, code, name string) (*Company, error)
+	UpdateCompany(ctx context.Context, q postgres.Querier, id string, version int64, code, name string) (*Company, error)
 }
 
 type companyPayload struct {
@@ -38,12 +39,12 @@ func toCompanyBody(company *Company) companyBody {
 	return companyBody{ID: company.ID, Code: company.Code, Name: company.Name, Version: company.Version, CreatedAt: company.CreatedAt.UTC()}
 }
 
-func companyRoutes(api companyAPI) []contracts.Route {
+func companyRoutes(api companyAPI, shell *httpapi.Shell) []contracts.Route {
 	return []contracts.Route{
 		{Method: http.MethodGet, Pattern: companyRoute, Permission: "org.facility.read", Handler: handleListCompanies(api)},
-		{Method: http.MethodPost, Pattern: companyRoute, Permission: "org.facility.write", Idempotency: contracts.IdempotencyBusiness, Handler: handleCreateCompany(api)},
+		{Method: http.MethodPost, Pattern: companyRoute, Permission: "org.facility.write", Idempotency: contracts.IdempotencyBusiness, Handler: handleCreateCompany(api, shell)},
 		{Method: http.MethodGet, Pattern: companyRoute + "/{id}", Permission: "org.facility.read", Handler: handleGetCompany(api)},
-		{Method: http.MethodPut, Pattern: companyRoute + "/{id}", Permission: "org.facility.write", Handler: handleUpdateCompany(api)},
+		{Method: http.MethodPut, Pattern: companyRoute + "/{id}", Permission: "org.facility.write", Handler: handleUpdateCompany(api, shell)},
 	}
 }
 
@@ -81,19 +82,24 @@ func handleListCompanies(api companyAPI) http.Handler {
 	})
 }
 
-func handleCreateCompany(api companyAPI) http.Handler {
+func handleCreateCompany(api companyAPI, shell *httpapi.Shell) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var payload companyPayload
-		if !httpapi.DecodeJSON(w, r, &payload) {
-			return
-		}
-		company, err := api.CreateCompany(r.Context(), payload.Code, payload.Name)
-		if err != nil {
-			httpapi.WriteProblem(w, r, err)
-			return
-		}
-		w.Header().Set("Location", companyRoute+"/"+company.ID)
-		httpapi.WriteResource(w, r, http.StatusCreated, toCompanyBody(company), company.Version)
+		shell.RunIdempotent(w, r, func(ctx context.Context, q postgres.Querier, body []byte) (httpapi.Result, error) {
+			var payload companyPayload
+			if err := httpapi.DecodeBody(body, &payload); err != nil {
+				return httpapi.Result{}, err
+			}
+			company, err := api.CreateCompany(ctx, q, payload.Code, payload.Name)
+			if err != nil {
+				return httpapi.Result{}, err
+			}
+			return httpapi.Result{
+				Status:   http.StatusCreated,
+				Body:     toCompanyBody(company),
+				Version:  company.Version,
+				Location: companyRoute + "/" + company.ID,
+			}, nil
+		})
 	})
 }
 
@@ -108,7 +114,7 @@ func handleGetCompany(api companyAPI) http.Handler {
 	})
 }
 
-func handleUpdateCompany(api companyAPI) http.Handler {
+func handleUpdateCompany(api companyAPI, shell *httpapi.Shell) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		version, err := httpapi.IfMatchVersion(r)
 		if errors.Is(err, httpapi.ErrPreconditionRequired) {
@@ -119,15 +125,17 @@ func handleUpdateCompany(api companyAPI) http.Handler {
 			httpapi.WriteProblemStatus(w, r, http.StatusBadRequest, "http.precondition_invalid", "If-Match must carry a row version.")
 			return
 		}
-		var payload companyPayload
-		if !httpapi.DecodeJSON(w, r, &payload) {
-			return
-		}
-		company, err := api.UpdateCompany(r.Context(), r.PathValue("id"), version, payload.Code, payload.Name)
-		if err != nil {
-			httpapi.WriteProblem(w, r, err)
-			return
-		}
-		httpapi.WriteResource(w, r, http.StatusOK, toCompanyBody(company), company.Version)
+		id := r.PathValue("id")
+		shell.Run(w, r, func(ctx context.Context, q postgres.Querier, body []byte) (httpapi.Result, error) {
+			var payload companyPayload
+			if err := httpapi.DecodeBody(body, &payload); err != nil {
+				return httpapi.Result{}, err
+			}
+			company, err := api.UpdateCompany(ctx, q, id, version, payload.Code, payload.Name)
+			if err != nil {
+				return httpapi.Result{}, err
+			}
+			return httpapi.Result{Status: http.StatusOK, Body: toCompanyBody(company), Version: company.Version}, nil
+		})
 	})
 }

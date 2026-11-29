@@ -8,6 +8,7 @@ import (
 
 	"github.com/ivannau/hygieia-erp/contracts"
 	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
+	"github.com/ivannau/hygieia-erp/internal/platform/httpapi"
 	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
 )
 
@@ -23,14 +24,14 @@ type Module struct {
 // Deps carries the infrastructure the HTTP handlers need.
 type Deps struct {
 	Querier postgres.Querier
-	Tx      *postgres.TxManager
+	Shell   *httpapi.Shell
 	IDs     ids.Generator
 }
 
 // WithHandlers returns a module that serves the party endpoints.
 func (m *Module) WithHandlers(deps Deps) *Module {
-	service := NewService(NewRepository(), deps.Querier, deps.Tx, deps.IDs)
-	return &Module{routes: partyRoutes(service)}
+	service := NewService(NewRepository(), deps.Querier, deps.IDs)
+	return &Module{routes: partyRoutes(service, deps.Shell)}
 }
 
 // New returns the module.

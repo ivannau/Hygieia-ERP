@@ -8,30 +8,26 @@ import (
 	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
 )
 
-// Service runs org commands. Every write is one transaction; every read uses
-// the pool querier.
+// Service runs org commands. The caller supplies the querier so one unit of
+// work stays one transaction owned by the HTTP shell.
 type Service struct {
 	repository *Repository
 	querier    postgres.Querier
-	tx         *postgres.TxManager
 	generator  ids.Generator
 }
 
 // NewService wires the service.
-func NewService(repository *Repository, querier postgres.Querier, tx *postgres.TxManager, generator ids.Generator) *Service {
-	return &Service{repository: repository, querier: querier, tx: tx, generator: generator}
+func NewService(repository *Repository, querier postgres.Querier, generator ids.Generator) *Service {
+	return &Service{repository: repository, querier: querier, generator: generator}
 }
 
-// CreateCompany validates and inserts a company.
-func (s *Service) CreateCompany(ctx context.Context, code, name string) (*Company, error) {
+// CreateCompany validates and inserts a company inside the caller's transaction.
+func (s *Service) CreateCompany(ctx context.Context, q postgres.Querier, code, name string) (*Company, error) {
 	company := &Company{ID: s.generator.New(), Code: code, Name: name}
 	if err := ValidateCompany(*company); err != nil {
 		return nil, err
 	}
-	err := s.tx.Run(ctx, postgres.ReadCommitted, func(ctx context.Context, q postgres.Querier) error {
-		return s.repository.CreateCompany(ctx, q, company)
-	})
-	if err != nil {
+	if err := s.repository.CreateCompany(ctx, q, company); err != nil {
 		return nil, err
 	}
 	return company, nil
@@ -47,26 +43,23 @@ func (s *Service) ListCompanies(ctx context.Context, limit int, afterCode, after
 	return s.repository.ListCompanies(ctx, s.querier, limit, afterCode)
 }
 
-// UpdateCompany replaces the mutable fields when version is still current. When
-// no row matches, it distinguishes an absent company from a stale version in
-// the same transaction so the client gets 404 rather than a retry loop.
-func (s *Service) UpdateCompany(ctx context.Context, id string, version int64, code, name string) (*Company, error) {
+// UpdateCompany replaces the mutable fields when version is still current. A
+// zero-row update distinguishes an absent company from a stale version inside
+// the caller's transaction.
+func (s *Service) UpdateCompany(ctx context.Context, q postgres.Querier, id string, version int64, code, name string) (*Company, error) {
 	company := &Company{ID: id, Code: code, Name: name, Version: version}
 	if err := ValidateCompany(*company); err != nil {
 		return nil, err
 	}
-	err := s.tx.Run(ctx, postgres.ReadCommitted, func(ctx context.Context, q postgres.Querier) error {
-		updateErr := s.repository.UpdateCompany(ctx, q, company)
-		if updateErr == nil || !errors.Is(updateErr, ErrVersionConflict) {
-			return updateErr
-		}
-		if _, readErr := s.repository.GetCompany(ctx, q, id); readErr != nil {
-			return readErr
-		}
-		return ErrVersionConflict
-	})
-	if err != nil {
-		return nil, err
+	updateErr := s.repository.UpdateCompany(ctx, q, company)
+	if updateErr == nil {
+		return company, nil
 	}
-	return company, nil
+	if !errors.Is(updateErr, ErrVersionConflict) {
+		return nil, updateErr
+	}
+	if _, readErr := s.repository.GetCompany(ctx, q, id); readErr != nil {
+		return nil, readErr
+	}
+	return nil, ErrVersionConflict
 }

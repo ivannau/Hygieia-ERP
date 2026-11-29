@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ivannau/hygieia-erp/internal/kernel/errs"
+	"github.com/ivannau/hygieia-erp/internal/platform/idempotency"
 )
 
 // Transport errors model protocol failures that no domain kind covers.
@@ -72,6 +74,58 @@ func jsonMediaType(value string) bool {
 func jsonPointer(field string) string {
 	field = strings.ReplaceAll(field, "~", "~0")
 	return strings.ReplaceAll(field, "/", "~1")
+}
+
+// DecodeBody parses exactly one JSON value from an already-read body.
+func DecodeBody(body []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return decodeError(err)
+	}
+	var extra json.RawMessage
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return &TransportError{Status: http.StatusBadRequest, Code: "http.body_invalid", Detail: "The request body must contain exactly one JSON value."}
+	}
+	return nil
+}
+
+func decodeError(err error) error {
+	var typeError *json.UnmarshalTypeError
+	if errors.As(err, &typeError) {
+		return &TransportError{Status: http.StatusUnprocessableEntity, Code: "http.field_type_invalid", Detail: "A field has the wrong JSON type."}
+	}
+	// api-text-ok: encoding/json reports an unknown field only in the error text.
+	if strings.Contains(err.Error(), "unknown field") {
+		return &TransportError{Status: http.StatusUnprocessableEntity, Code: "http.field_unknown", Detail: "The request body contains a field this server does not accept."}
+	}
+	return &TransportError{Status: http.StatusBadRequest, Code: "http.body_invalid", Detail: "The request body is not valid JSON."}
+}
+
+// WriteStored writes a stored response with a fresh request id. A replay is
+// marked; the body and headers are the stored ones.
+func WriteStored(w http.ResponseWriter, r *http.Request, response idempotency.StoredResponse, replayed bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	if id := RequestID(r.Context()); id != "" {
+		w.Header().Set("X-Request-ID", id)
+	}
+	if replayed {
+		w.Header().Set("Idempotency-Replayed", "true")
+	}
+	if response.Status == http.StatusCreated && response.Location != "" {
+		w.Header().Set("Location", response.Location)
+	}
+	if response.ETag != "" {
+		w.Header().Set("ETag", response.ETag)
+	}
+	if response.ContentType != "" {
+		w.Header().Set("Content-Type", response.ContentType)
+	}
+	w.WriteHeader(response.Status)
+	if response.Body != nil {
+		// ignore-ok: the status line is already written; a body write failure cannot be reported.
+		_, _ = w.Write(response.Body)
+	}
 }
 
 // SetETag publishes the row version as a strong entity tag.

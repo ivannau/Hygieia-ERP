@@ -13,6 +13,7 @@ import (
 	"github.com/ivannau/hygieia-erp/internal/modules/org"
 	"github.com/ivannau/hygieia-erp/internal/modules/party"
 	"github.com/ivannau/hygieia-erp/internal/modules/pricing"
+	"github.com/ivannau/hygieia-erp/internal/platform/httpapi"
 	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
 )
 
@@ -20,7 +21,7 @@ import (
 // catalog without HTTP routes, which is what the migration planner needs.
 type Deps struct {
 	Querier postgres.Querier
-	Tx      *postgres.TxManager
+	Shell   *httpapi.Shell
 	IDs     ids.Generator
 }
 
@@ -31,8 +32,8 @@ func Modules(deps Deps) []contracts.Module {
 	orgModule := org.New()
 	partyModule := party.New()
 	if deps.Querier != nil {
-		orgModule = orgModule.WithHandlers(org.Deps{Querier: deps.Querier, Tx: deps.Tx, IDs: deps.IDs})
-		partyModule = partyModule.WithHandlers(party.Deps{Querier: deps.Querier, Tx: deps.Tx, IDs: deps.IDs})
+		orgModule = orgModule.WithHandlers(org.Deps{Querier: deps.Querier, Shell: deps.Shell, IDs: deps.IDs})
+		partyModule = partyModule.WithHandlers(party.Deps{Querier: deps.Querier, Shell: deps.Shell, IDs: deps.IDs})
 	}
 	return []contracts.Module{
 		orgModule,

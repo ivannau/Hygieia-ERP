@@ -20,17 +20,16 @@ type Input struct {
 type Service struct {
 	repository *Repository
 	querier    postgres.Querier
-	tx         *postgres.TxManager
 	generator  ids.Generator
 }
 
 // NewService wires the service.
-func NewService(repository *Repository, querier postgres.Querier, tx *postgres.TxManager, generator ids.Generator) *Service {
-	return &Service{repository: repository, querier: querier, tx: tx, generator: generator}
+func NewService(repository *Repository, querier postgres.Querier, generator ids.Generator) *Service {
+	return &Service{repository: repository, querier: querier, generator: generator}
 }
 
 // Create validates and inserts a party in the scope.
-func (s *Service) Create(ctx context.Context, scope contracts.TenantScope, input Input) (*Party, error) {
+func (s *Service) Create(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, input Input) (*Party, error) {
 	value := &Party{
 		ID:          s.generator.New(),
 		CompanyID:   scope.CompanyID,
@@ -42,10 +41,7 @@ func (s *Service) Create(ctx context.Context, scope contracts.TenantScope, input
 	if err := Validate(*value); err != nil {
 		return nil, err
 	}
-	err := s.tx.Run(ctx, postgres.ReadCommitted, func(ctx context.Context, q postgres.Querier) error {
-		return s.repository.Create(ctx, q, value)
-	})
-	if err != nil {
+	if err := s.repository.Create(ctx, q, value); err != nil {
 		return nil, err
 	}
 	return value, nil
@@ -62,7 +58,7 @@ func (s *Service) List(ctx context.Context, scope contracts.TenantScope, limit i
 }
 
 // Update replaces the mutable fields when version is still current.
-func (s *Service) Update(ctx context.Context, scope contracts.TenantScope, id string, version int64, input Input) (*Party, error) {
+func (s *Service) Update(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64, input Input) (*Party, error) {
 	value := &Party{
 		ID:          id,
 		CompanyID:   scope.CompanyID,
@@ -75,18 +71,15 @@ func (s *Service) Update(ctx context.Context, scope contracts.TenantScope, id st
 	if err := Validate(*value); err != nil {
 		return nil, err
 	}
-	err := s.tx.Run(ctx, postgres.ReadCommitted, func(ctx context.Context, q postgres.Querier) error {
-		updateErr := s.repository.Update(ctx, q, value)
-		if updateErr == nil || !errors.Is(updateErr, ErrVersionConflict) {
-			return updateErr
-		}
-		if _, readErr := s.repository.Get(ctx, q, scope.CompanyID, scope.FacilityID, id); readErr != nil {
-			return readErr
-		}
-		return ErrVersionConflict
-	})
-	if err != nil {
-		return nil, err
+	updateErr := s.repository.Update(ctx, q, value)
+	if updateErr == nil {
+		return value, nil
 	}
-	return value, nil
+	if !errors.Is(updateErr, ErrVersionConflict) {
+		return nil, updateErr
+	}
+	if _, readErr := s.repository.Get(ctx, q, scope.CompanyID, scope.FacilityID, id); readErr != nil {
+		return nil, readErr
+	}
+	return nil, ErrVersionConflict
 }

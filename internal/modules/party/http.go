@@ -9,15 +9,16 @@ import (
 	"github.com/ivannau/hygieia-erp/contracts"
 	"github.com/ivannau/hygieia-erp/internal/kernel/tenancy"
 	"github.com/ivannau/hygieia-erp/internal/platform/httpapi"
+	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
 )
 
 const partyRoute = "/api/v1/party/parties"
 
 type partyAPI interface {
-	Create(ctx context.Context, scope contracts.TenantScope, input Input) (*Party, error)
+	Create(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, input Input) (*Party, error)
 	Get(ctx context.Context, scope contracts.TenantScope, id string) (*Party, error)
 	List(ctx context.Context, scope contracts.TenantScope, limit int, afterName, afterID string) ([]Party, error)
-	Update(ctx context.Context, scope contracts.TenantScope, id string, version int64, input Input) (*Party, error)
+	Update(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64, input Input) (*Party, error)
 }
 
 type partyPayload struct {
@@ -52,12 +53,12 @@ func toInput(payload partyPayload) Input {
 	return Input{Kind: payload.Kind, DisplayName: payload.DisplayName, ExternalRef: payload.ExternalRef}
 }
 
-func partyRoutes(api partyAPI) []contracts.Route {
+func partyRoutes(api partyAPI, shell *httpapi.Shell) []contracts.Route {
 	return []contracts.Route{
 		{Method: http.MethodGet, Pattern: partyRoute, Permission: "party.party.read", Handler: handleListParties(api)},
-		{Method: http.MethodPost, Pattern: partyRoute, Permission: "party.party.write", Idempotency: contracts.IdempotencyBusiness, Handler: handleCreateParty(api)},
+		{Method: http.MethodPost, Pattern: partyRoute, Permission: "party.party.write", Idempotency: contracts.IdempotencyBusiness, Handler: handleCreateParty(api, shell)},
 		{Method: http.MethodGet, Pattern: partyRoute + "/{id}", Permission: "party.party.read", Handler: handleGetParty(api)},
-		{Method: http.MethodPut, Pattern: partyRoute + "/{id}", Permission: "party.party.write", Handler: handleUpdateParty(api)},
+		{Method: http.MethodPut, Pattern: partyRoute + "/{id}", Permission: "party.party.write", Handler: handleUpdateParty(api, shell)},
 	}
 }
 
@@ -108,24 +109,29 @@ func handleListParties(api partyAPI) http.Handler {
 	})
 }
 
-func handleCreateParty(api partyAPI) http.Handler {
+func handleCreateParty(api partyAPI, shell *httpapi.Shell) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scope, ok, err := scopeOf(r)
 		if !ok {
 			httpapi.WriteProblem(w, r, err)
 			return
 		}
-		var payload partyPayload
-		if !httpapi.DecodeJSON(w, r, &payload) {
-			return
-		}
-		created, err := api.Create(r.Context(), scope, toInput(payload))
-		if err != nil {
-			httpapi.WriteProblem(w, r, err)
-			return
-		}
-		w.Header().Set("Location", partyRoute+"/"+created.ID)
-		httpapi.WriteResource(w, r, http.StatusCreated, toPartyBody(created), created.Version)
+		shell.RunIdempotent(w, r, func(ctx context.Context, q postgres.Querier, body []byte) (httpapi.Result, error) {
+			var payload partyPayload
+			if err := httpapi.DecodeBody(body, &payload); err != nil {
+				return httpapi.Result{}, err
+			}
+			created, err := api.Create(ctx, q, scope, toInput(payload))
+			if err != nil {
+				return httpapi.Result{}, err
+			}
+			return httpapi.Result{
+				Status:   http.StatusCreated,
+				Body:     toPartyBody(created),
+				Version:  created.Version,
+				Location: partyRoute + "/" + created.ID,
+			}, nil
+		})
 	})
 }
 
@@ -145,7 +151,7 @@ func handleGetParty(api partyAPI) http.Handler {
 	})
 }
 
-func handleUpdateParty(api partyAPI) http.Handler {
+func handleUpdateParty(api partyAPI, shell *httpapi.Shell) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scope, ok, err := scopeOf(r)
 		if !ok {
@@ -161,15 +167,17 @@ func handleUpdateParty(api partyAPI) http.Handler {
 			httpapi.WriteProblemStatus(w, r, http.StatusBadRequest, "http.precondition_invalid", "If-Match must carry a row version.")
 			return
 		}
-		var payload partyPayload
-		if !httpapi.DecodeJSON(w, r, &payload) {
-			return
-		}
-		updated, err := api.Update(r.Context(), scope, r.PathValue("id"), version, toInput(payload))
-		if err != nil {
-			httpapi.WriteProblem(w, r, err)
-			return
-		}
-		httpapi.WriteResource(w, r, http.StatusOK, toPartyBody(updated), updated.Version)
+		id := r.PathValue("id")
+		shell.Run(w, r, func(ctx context.Context, q postgres.Querier, body []byte) (httpapi.Result, error) {
+			var payload partyPayload
+			if err := httpapi.DecodeBody(body, &payload); err != nil {
+				return httpapi.Result{}, err
+			}
+			updated, err := api.Update(ctx, q, scope, id, version, toInput(payload))
+			if err != nil {
+				return httpapi.Result{}, err
+			}
+			return httpapi.Result{Status: http.StatusOK, Body: toPartyBody(updated), Version: updated.Version}, nil
+		})
 	})
 }

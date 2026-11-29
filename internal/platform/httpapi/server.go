@@ -76,7 +76,7 @@ func New(opts Options) *Server {
 		writeJSON(w, r, http.StatusOK, map[string]string{"status": "ready", "database": "ok"})
 	})
 	for _, route := range routes {
-		mux.Handle(route.Method+" "+route.Pattern, gate(opts.Policy, route, route.Handler))
+		mux.Handle(route.Method+" "+route.Pattern, gate(opts.Policy, route, withClass(route, route.Handler)))
 	}
 	mux.Handle("/", fallback(index))
 
@@ -170,6 +170,15 @@ func fallback(index *routeIndex) http.Handler {
 		}
 		w.Header().Set("Allow", strings.Join(methods, ", "))
 		WriteProblemStatus(w, r, http.StatusMethodNotAllowed, "http.method_not_allowed", "This method is not allowed for the route.")
+	})
+}
+
+func withClass(route contracts.Route, next http.Handler) http.Handler {
+	if route.Idempotency == contracts.IdempotencyNone {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(WithIdempotencyClass(r.Context(), route.Idempotency)))
 	})
 }
 
