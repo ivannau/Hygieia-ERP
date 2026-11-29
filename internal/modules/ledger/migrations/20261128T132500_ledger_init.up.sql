@@ -1,7 +1,8 @@
 -- ledger is the book of record and the sink of the module graph: it depends on
 -- no other domain module. Every journal line carries debit or credit, never
--- both, and balances are enforced in code plus a deferred constraint trigger
--- once posting lands.
+-- both, which the per-line check constraint enforces. A journal balances
+-- because the posting service enforces equal debit and credit totals; the
+-- database enforces only the per-line exclusive-or, never the balance.
 create schema if not exists ledger;
 
 create table if not exists ledger.account (

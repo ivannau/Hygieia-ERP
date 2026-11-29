@@ -7,6 +7,9 @@ import (
 	"io/fs"
 
 	"github.com/ivannau/hygieia-erp/contracts"
+	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
+	"github.com/ivannau/hygieia-erp/internal/platform/httpapi"
+	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
 )
 
 //go:embed migrations/*.sql
@@ -14,7 +17,22 @@ var migrationFS embed.FS
 
 // Module is the ledger bounded context. It owns the "ledger" PostgreSQL schema and
 // nothing else.
-type Module struct{}
+type Module struct {
+	routes []contracts.Route
+}
+
+// Deps carries the infrastructure the HTTP handlers need.
+type Deps struct {
+	Querier postgres.Querier
+	Shell   *httpapi.Shell
+	IDs     ids.Generator
+}
+
+// WithHandlers returns a module that serves the ledger endpoints.
+func (m *Module) WithHandlers(deps Deps) *Module {
+	service := NewService(NewRepository(), deps.Querier, deps.IDs)
+	return &Module{routes: ledgerRoutes(service, deps.Shell)}
+}
 
 // New returns the module.
 func New() *Module { return &Module{} }
@@ -41,13 +59,17 @@ func (m *Module) Migrations() fs.FS {
 // Permissions declares the capabilities this module contributes.
 func (m *Module) Permissions() []contracts.Permission {
 	return []contracts.Permission{
-		{Key: "ledger.journal.read", Description: "Read journals"},
+		{Key: "ledger.account.read", Description: "Read ledger accounts"},
+		{Key: "ledger.account.write", Description: "Create ledger accounts"},
+		{Key: "ledger.period.read", Description: "Read fiscal periods"},
 		{Key: "ledger.period.close", Description: "Close a fiscal period"},
+		{Key: "ledger.journal.read", Description: "Read journals"},
+		{Key: "ledger.journal.post", Description: "Post a journal"},
 	}
 }
 
-// Routes stays empty until the first repository and handler land.
-func (m *Module) Routes() []contracts.Route { return nil }
+// Routes returns the endpoints this module contributes.
+func (m *Module) Routes() []contracts.Route { return m.routes }
 
 // Subscriptions stays empty until the first consumer lands.
 func (m *Module) Subscriptions() []contracts.Subscription { return nil }
