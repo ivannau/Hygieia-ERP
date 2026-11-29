@@ -32,6 +32,17 @@ func IsLockTimeout(err error) bool { return errors.Is(err, ErrLockTimeout) }
 // IsStatementTimeout reports whether err came from a cancelled statement.
 func IsStatementTimeout(err error) bool { return errors.Is(err, ErrStatementTimeout) }
 
+// IsUniqueViolation reports whether err came from a unique-constraint violation.
+// Repositories use it to map a write collision to a declared error instead of
+// letting the storage code reach the transport.
+func IsUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return pgErr.Code == codeUniqueViolation
+}
+
 // MapError translates a driver error into the process error vocabulary. Anything
 // unrecognised is returned unchanged so the transport reports it as internal
 // rather than guessing a kind.

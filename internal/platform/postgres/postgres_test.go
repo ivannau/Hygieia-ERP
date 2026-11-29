@@ -2,6 +2,8 @@ package postgres
 
 import (
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -66,5 +68,64 @@ func TestRetryable(t *testing.T) {
 	}
 	if Retryable(errors.New("plain")) {
 		t.Fatal("an unclassified error must not be retryable")
+	}
+}
+
+func TestIsUniqueViolation(t *testing.T) {
+	if !IsUniqueViolation(&pgconn.PgError{Code: "23505"}) {
+		t.Fatal("unique violation was not recognised")
+	}
+	if !IsUniqueViolation(fmt.Errorf("insert claim: %w", &pgconn.PgError{Code: "23505"})) {
+		t.Fatal("a wrapped unique violation was not recognised")
+	}
+	if IsUniqueViolation(&pgconn.PgError{Code: "23514"}) {
+		t.Fatal("a check violation was reported as unique")
+	}
+	if IsUniqueViolation(errors.New("plain")) {
+		t.Fatal("a plain error was reported as unique")
+	}
+	if IsUniqueViolation(nil) {
+		t.Fatal("nil was reported as unique")
+	}
+}
+
+// TestRetryExhaustedCarriesPublicCode pins R-API-008 at the retry boundary:
+// the client-visible code is service.unavailable, never a storage code, while
+// the last driver error stays wrapped for logs.
+func TestRetryExhaustedCarriesPublicCode(t *testing.T) {
+	cases := []struct {
+		name  string
+		cause error
+	}{
+		{"driver error", &pgconn.PgError{Code: "40001"}},
+		{"classified storage error", MapError(&pgconn.PgError{Code: "40001"})},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			err := retryExhausted(testCase.cause)
+			if got := errs.KindOf(err); got != errs.KindUnavailable {
+				t.Fatalf("kind = %s, want unavailable", got)
+			}
+			var visible *errs.Error
+			if !errors.As(err, &visible) {
+				t.Fatalf("retry exhaustion is not classified: %v", err)
+			}
+			// The first classified error is the one httpapi.WriteProblem emits.
+			if visible.Code != "service.unavailable" {
+				t.Fatalf("public code = %q, want service.unavailable", visible.Code)
+			}
+			if strings.HasPrefix(visible.Code, "storage.") {
+				t.Fatalf("retry exhaustion leaked the storage code %q", visible.Code)
+			}
+			message := strings.ToLower(visible.Message)
+			for _, forbidden := range []string{"storage", "postgres", "driver"} {
+				if strings.Contains(message, forbidden) {
+					t.Fatalf("public message %q mentions %q", visible.Message, forbidden)
+				}
+			}
+			if !errors.Is(err, testCase.cause) {
+				t.Fatal("the driver cause is not wrapped for logs")
+			}
+		})
 	}
 }

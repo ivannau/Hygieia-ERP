@@ -62,7 +62,14 @@ func (m *TxManager) Run(ctx context.Context, isolation Isolation, fn TxFunc) err
 			return err
 		}
 	}
-	return errs.Wrap(errs.KindUnavailable, "storage.retry_exhausted", "transaction kept failing; retries exhausted", lastErr)
+	return retryExhausted(lastErr)
+}
+
+// retryExhausted classifies a unit of work that outlived the retry budget. The
+// public code is service.unavailable so no storage code reaches a client; the
+// last driver error stays wrapped for logs.
+func retryExhausted(lastErr error) error {
+	return errs.Wrap(errs.KindUnavailable, "service.unavailable", "The transaction could not be completed; retry later.", lastErr)
 }
 
 func (m *TxManager) runOnce(ctx context.Context, isolation Isolation, fn TxFunc) error {
