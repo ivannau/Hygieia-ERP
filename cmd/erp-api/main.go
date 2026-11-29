@@ -35,11 +35,18 @@ func run() error {
 	cfg := config.Load(os.Environ())
 	logger := obs.NewLogger(cfg.String("LOG_LEVEL", "info"))
 
+	restrictions := diagnosisRestrictions(cfg)
+	diagnosisRoles := restrictions["claims.diagnosis.read"]
+	logger.Warn("claims.diagnosis.read and claims.diagnosis.write require a configured role; other permissions fall back to AllowAll",
+		"claims_diagnosis_roles", diagnosisRoles)
+	if len(diagnosisRoles) == 0 {
+		logger.Warn("CLAIMS_DIAGNOSIS_ROLES is empty; all claim diagnosis access is denied")
+	}
+
 	devMode := cfg.String("APP_ENV", "development") == "development"
 	if !devMode {
 		logger.Warn("no OIDC verifier is configured; requests without a principal are rejected")
 	}
-	logger.Warn("policy decider is AllowAll; every declared permission is granted")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -91,7 +98,7 @@ func run() error {
 		Addr:     cfg.String("HTTP_ADDR", ":8080"),
 		Logger:   logger,
 		Registry: modules,
-		Policy:   policy.AllowAll{},
+		Policy:   policy.NewRoleGate(policy.AllowAll{}, restrictions),
 		DevMode:  devMode,
 		Ready:    pool.Ping,
 	})

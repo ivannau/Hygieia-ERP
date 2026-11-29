@@ -35,6 +35,13 @@ func (c *Config) String(key, fallback string) string {
 	return fallback
 }
 
+// Lookup returns the raw value for key and whether the environment named it.
+// Unlike String it distinguishes an unset key from a key set to an empty value.
+func (c *Config) Lookup(key string) (string, bool) {
+	value, ok := c.values[key]
+	return value, ok
+}
+
 // Required returns the value or an error when the key is missing.
 func (c *Config) Required(key string) (string, error) {
 	value := strings.TrimSpace(c.values[key])

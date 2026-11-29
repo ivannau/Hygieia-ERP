@@ -101,8 +101,8 @@ alone; `unified` runs both with exactly one authoritative owner per capability.
 [docs/topology.md](docs/topology.md) is the normative plan for the profiles, the
 ownership matrix, the FHIR surface rule, and the transition to `unified`; claims
 ownership there is authoritative for draft claims, coded diagnoses, submission,
-adjudication, and void, while payment posting, a payer connector, and named-role
-enforcement remain `[planned]`.
+adjudication, and void. Claim diagnosis reads and writes are restricted to a
+configured role; payment posting and a payer connector remain `[planned]`.
 
 ## Quickstart
 
@@ -128,6 +128,11 @@ DATABASE_URL='postgres://erp:erp@127.0.0.1:5552/erp?sslmode=disable' make migrat
 Development requests carry identity through headers while no OIDC verifier is
 wired: `X-Dev-Subject`, `X-Dev-Roles`, `X-Dev-Company`, `X-Dev-Facility`.
 
+Claim diagnosis reads and writes require one role from `CLAIMS_DIAGNOSIS_ROLES`,
+a comma-separated list that defaults to `claims-reviewer` when unset. Setting it
+to an empty value denies all diagnosis access. Every other permission still falls
+back to `policy.AllowAll`.
+
 ## Status
 
 The module graph, HTTP shell with the permission gate, migration planner, and
@@ -135,8 +140,9 @@ money/temporal primitives are in place. A PostgreSQL adapter (pool, transaction
 manager, error mapping, retry of serialization failures) backs the `org`,
 `party`, and `claims` repositories, whose endpoints persist with optimistic
 concurrency and `ETag`/`If-Match`. The `claims` module serves draft claims, coded
-lines, permission-gated diagnosis codes, submission, and adjudication; payment
-posting and a payer connector remain planned.
+lines, role-gated diagnosis codes, submission, and adjudication; every other
+permission still falls back to `policy.AllowAll`, and payment posting and a payer
+connector remain planned.
 
 `/api/v1` answers failures with RFC 9457 `application/problem+json` and success
 with the resource itself; collections are `{items, next_cursor}` with keyset
@@ -159,9 +165,11 @@ prints the plan without a database.
   deployment ships a reference provider.
 - **Frontend** — server-rendered Go with vendored HTMX by default; React only for
   workspaces that need rich client state.
-- **Claim diagnoses** — stored as system plus code only, gated by
-  `claims.diagnosis.read` and `claims.diagnosis.write`; mapping those permission
-  keys to a named role is still required.
+- **Claim diagnoses** — stored as system plus code only; `claims.diagnosis.read`
+  and `claims.diagnosis.write` require a role from `CLAIMS_DIAGNOSIS_ROLES`
+  (default `claims-reviewer`), and an empty list denies both. Other permissions
+  still fall back to `policy.AllowAll`; minimum-necessary and break-glass access
+  remain planned.
 
 ## Open decisions
 

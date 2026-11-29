@@ -22,7 +22,9 @@ There is no connector, no FHIR client, and no projection store beyond
 `party.party.external_ref` and the `encounter_ref` columns on `chargecapture.charge`
 and `billing.invoice`; no persistence either: `migrate` has a `Store` port and no
 database adapter. `/readyz` returns a fixed body, `docs/rules.md` has no
-single-authority rule, and identity is development headers with `AllowAll`.
+single-authority rule, and identity is development headers; policy requires a
+configured role for claim diagnoses and falls back to `AllowAll` for every other
+permission.
 Everything later is `[planned]` unless it cites these primitives; today's runtime
 is office-shaped only in having no peer.
 
@@ -108,10 +110,11 @@ truth.
 system plus code only, never narrative, results, notes, or attachments. Claim
 headers and lines, submission, adjudication, and void are served today; diagnosis
 reads and writes are gated by `claims.diagnosis.read` and
-`claims.diagnosis.write`. Mapping those permission keys to a named role is still a
-deployment policy task: `policy.AllowAll` grants every permission today, so
-diagnosis access is not role-enforced yet. Minimum-necessary and break-glass are
-`[planned]`. A payer connector and FHIR `Claim`/`ClaimResponse` are `[planned]`.
+`claims.diagnosis.write`, which require a role from `CLAIMS_DIAGNOSIS_ROLES`
+(default `claims-reviewer`) and deny when the configured list is empty. Every
+other permission still falls back to `policy.AllowAll`. Minimum-necessary and
+break-glass are `[planned]`. A payer connector and FHIR `Claim`/`ClaimResponse`
+are `[planned]`.
 
 **Idempotency records.** `platform.idempotency` stores, per POST, the class, a
 frozen scope digest, the client-chosen key, the tenant pair, a keyed HMAC
@@ -292,9 +295,11 @@ registry validator, and a failing fixture, in one commit. No ID is assigned here
 
 Decided: the tenant is the institution and the tenant boundary is a database;
 identity is always OIDC with no in-application password store; claim diagnoses are
-stored as system plus code only, behind a named role, with the policy sign-off
-still required; the frontend is server-rendered Go with vendored HTMX by default,
-and React only for workspaces that need rich client state.
+stored as system plus code only and role-gated by `CLAIMS_DIAGNOSIS_ROLES`
+(default `claims-reviewer`), with the policy sign-off for the `AllowAll` fallback
+and named mappings outside diagnoses still required; the frontend is
+server-rendered Go with vendored HTMX by default, and React only for workspaces
+that need rich client state.
 
 - **Licence.** Recommended `AGPL-3.0-only` with a contributor licence agreement:
   a hosted service is planned, and the network clause keeps a closed fork from

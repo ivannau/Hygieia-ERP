@@ -1,6 +1,6 @@
 # Claims module design
 
-> **Status: Approved design. Slices 1–4 implemented.** The `claims` module, schema, draft create/read/list/update routes, permission-gated diagnosis routes, and the submit, decision, and void transitions exist. Payment posting, the payer connector, and named-role enforcement remain planned.
+> **Status: Approved design. Slices 1–4 implemented.** The `claims` module, schema, draft create/read/list/update routes, role-gated diagnosis routes, and the submit, decision, and void transitions exist. Payment posting, the payer connector, and full role-based access control remain planned.
 >
 > **Ships as:** `internal/modules/claims`, schema `claims`, migration pair `20261129T100000_claims_init.up.sql` / `.down.sql`.
 
@@ -32,7 +32,7 @@ A manual claim register for the `office` profile. A facility user records a clai
 | ID | Decision | Recommendation |
 | --- | --- | --- |
 | A1 | Add the `claims` module and schema (R-ARCH-007: new module boundary and schema). | Approve. Owns one schema, named `claims`; no data migration because the schema is new. |
-| A2 | Store claim-required coded diagnoses as `system` + `code` only, behind `claims.diagnosis.read` and `claims.diagnosis.write`; no narrative, results, notes, or attachments. | Approve. This is the policy sign-off the topology says is still open. The module enforces the permission gate; a production policy decider must map those two keys to a named role. Today `policy.AllowAll` grants every permission, so this is **not** role enforcement yet. |
+| A2 | Store claim-required coded diagnoses as `system` + `code` only, behind `claims.diagnosis.read` and `claims.diagnosis.write`; no narrative, results, notes, or attachments. | Approve. The role gate is implemented: both permissions require a role from `CLAIMS_DIAGNOSIS_ROLES` (default `claims-reviewer`; an empty list denies), while every other permission still falls back to `policy.AllowAll`. This is diagnosis role enforcement, not full RBAC; minimum-necessary and break-glass remain planned. |
 | A3 | First-release lifecycle: `draft → submitted → accepted \| rejected`, and `draft → void` only. Accepted and rejected are terminal. No payment state. | Approve. Keeps claims about submission/adjudication and leaves AR to billing. |
 | A4 | Use the body-less `money` idempotency class for every claim POST; create answers `201` with `Location`/`ETag`, transitions answer `200`/`204` with `ETag`, and no response body is stored in `platform.idempotency`. | Approve. Avoids storing patient/member/claim data in the idempotency table and avoids widening the `business` allowlist beyond `org` and `party`. The client reads the claim with `GET` when it needs the body. |
 | A5 | Cross-module references stay opaque: `patient_party_id`, `payer_code`, and `source_ref` are text with no foreign key and no existence check. | Approve with the limitation. Validation needs a caller-owned port; that is a later change once party/billing expose read paths. |
@@ -242,7 +242,7 @@ Diagnoses request and response:
 }
 ```
 
-The server assigns `sequence` from the submitted order; the response resource is `{claim_id, version, diagnoses: [{sequence, system, code, primary}]}`. The claim `version` is the ETag for both diagnosis read and write.
+The server assigns `sequence` from the submitted order; the response resource is `{claim_id, version, diagnoses: [{sequence, system, code, primary}]}`. The claim `version` is the ETag for both diagnosis read and write. Both diagnosis routes require a role from `CLAIMS_DIAGNOSIS_ROLES` (default `claims-reviewer`); an empty list denies them. Every other route's permission still falls back to `policy.AllowAll`.
 
 ### Errors
 
@@ -271,7 +271,8 @@ Declared codes, no `storage.*`, no driver text, no diagnosis codes in problem de
 - `internal/app/app.go`: construct `claims.New()` and, when `Deps.Querier` is non-nil, `WithHandlers(claims.Deps{Querier, Shell, IDs, Clock})`. `Deps.Clock` is a `clock.Clock`: `cmd/erp-api` supplies `clock.System{}`, and `app.Modules` falls back to `clock.System{}` when nil so the migration planner and worker keep working without a clock.
 - `internal/archtest/arch_test.go`: `"claims"` is in the expected module list. This is the module-set update, not a weakened rule.
 - `README.md`: the `claims` row is present with dependencies `org`, `party`; `claims` is not in the planned line.
-- `docs/topology.md`: the Claims row is `authoritative (\`claims\`)`; the claim data-class paragraph states what is implemented (claim header and lines, submission, adjudication, void, coded diagnoses behind `claims.diagnosis.read`/`claims.diagnosis.write`, `policy.AllowAll` today) and what remains planned (named-role policy, connector, retention).
+- `cmd/erp-api`: reads `CLAIMS_DIAGNOSIS_ROLES` (comma-separated, default `claims-reviewer`) and passes `policy.NewRoleGate(policy.AllowAll{}, ...)` to `httpapi.Options.Policy`, so the two diagnosis permissions require a configured role while every other permission still falls back to `AllowAll`. The startup log records the roles and states the fallback scope.
+- `docs/topology.md`: the Claims row is `authoritative (\`claims\`)`; the claim data-class paragraph states what is implemented (claim header and lines, submission, adjudication, void, coded diagnoses behind role-gated `claims.diagnosis.read`/`claims.diagnosis.write`, `policy.AllowAll` for other permissions) and what remains planned (minimum-necessary, break-glass, connector, retention).
 - `contracts/`, `cmd/check-rules`, `docs/rules.md`, `tools/deps.allow`, and the `verify` target do not change. No new Go dependency.
 - The registry's `business` allowlist does not change because every claim POST uses the `money` class (A4).
 - `postgres.IsUniqueViolation` exists beside the timeout predicates. Draft writes keep the adapter's non-retryable classifications inside the module: unique collisions map to `ErrWriteConflict` (`claims.claim.write_conflict`), database check and foreign-key violations map to `ErrValidation`, and no non-retryable `storage.*` code reaches the transport. Serialization failures and deadlocks pass through unchanged so `postgres.TxManager` retries them; when that retry budget is exhausted the manager returns the platform's `service.unavailable` (503) with the driver cause wrapped for logs, so there is no claims-specific 503 code and no `storage.*` code is client-visible. The submit and decision transitions map the payer-reference index to `ErrPayerReferenceConflict`.
@@ -301,7 +302,7 @@ Declared codes, no `storage.*`, no driver text, no diagnosis codes in problem de
 ## 8. Migration and rollout
 
 - New schema only; no backfill and no destructive up. The down migration drops the schema and exists for development convenience.
-- The module is compiled in; no new environment variable. `erp-worker` needs no claim work.
+- The module is compiled in; `cmd/erp-api` reads the optional `CLAIMS_DIAGNOSIS_ROLES` (default `claims-reviewer`) for diagnosis role enforcement. `erp-worker` needs no claim work.
 - `make migrate-up` applies the pair; `make verify` plus `make test-integration` are the gates.
 - Rollback after production use is a forward fix, not the down migration.
 
@@ -329,7 +330,7 @@ If A2 is deferred, slices 1–2 ship without the diagnosis table and the submiss
 
 These do not block the first release; each is a later decision or a documented limitation.
 
-- Which production policy decider maps `claims.diagnosis.read`/`write` to a named role; the current `AllowAll` posture does not enforce it.
+- Which policy decider replaces the `AllowAll` fallback for permissions outside claim diagnoses; the two diagnosis permissions are role-gated, the rest still use `policy.AllowAll`.
 - Whether a rejected claim may be revised and resubmitted, or always requires a new claim (this design: new claim).
 - Whether `payer_member_ref` belongs in claims or in a payer/member master.
 - Whether claim lines link to invoices, charges, or both once billing/chargecapture expose read ports.
