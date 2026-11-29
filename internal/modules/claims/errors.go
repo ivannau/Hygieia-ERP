@@ -17,8 +17,6 @@ var (
 	// ErrWriteConflict reports a write that collided with an existing claim or
 	// line identifier. A unique-constraint violation never escapes as storage.*.
 	ErrWriteConflict error = errs.New(errs.KindConflict, "claims.claim.write_conflict", "The claim could not be stored because a value already exists.")
-	// ErrCurrencyMismatch reports a line currency that differs from the claim.
-	ErrCurrencyMismatch error = errs.New(errs.KindInvalid, "claims.claim.currency_mismatch", "A line currency must equal the claim currency.")
 	// ErrLineRequired reports a claim without a line or a zero claimed total.
 	ErrLineRequired error = errs.New(errs.KindInvalid, "claims.claim.line_required", "A claim needs at least one line with a positive amount.")
 	// ErrDiagnosisRequired reports a submission without a primary diagnosis.
@@ -28,9 +26,4 @@ var (
 	// ErrPayerReferenceConflict reports a payer claim reference already recorded
 	// for the same company and payer.
 	ErrPayerReferenceConflict error = errs.New(errs.KindConflict, "claims.claim.payer_reference_conflict", "The payer claim reference is already recorded for this payer.")
-	// ErrDiagnosisPrimaryRequired reports a diagnosis list without exactly one
-	// primary diagnosis.
-	ErrDiagnosisPrimaryRequired error = errs.New(errs.KindInvalid, "claims.diagnosis.primary_required", "The diagnosis list must name exactly one primary diagnosis.")
-	// ErrDiagnosisDuplicate reports the same diagnosis system and code twice.
-	ErrDiagnosisDuplicate error = errs.New(errs.KindInvalid, "claims.diagnosis.duplicate", "The same diagnosis system and code appear more than once.")
 )
