@@ -10,6 +10,9 @@ import (
 	"io/fs"
 
 	"github.com/ivannau/hygieia-erp/contracts"
+	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
+	"github.com/ivannau/hygieia-erp/internal/platform/httpapi"
+	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
 )
 
 //go:embed migrations/*.sql
@@ -17,7 +20,22 @@ var migrationFS embed.FS
 
 // Module is the claims bounded context. It owns the "claims" PostgreSQL schema
 // and nothing else.
-type Module struct{}
+type Module struct {
+	routes []contracts.Route
+}
+
+// Deps carries the infrastructure the HTTP handlers need.
+type Deps struct {
+	Querier postgres.Querier
+	Shell   *httpapi.Shell
+	IDs     ids.Generator
+}
+
+// WithHandlers returns a module that serves the claim endpoints.
+func (m *Module) WithHandlers(deps Deps) *Module {
+	service := NewService(NewRepository(), deps.Querier, deps.IDs)
+	return &Module{routes: claimRoutes(service, deps.Shell)}
+}
 
 // New returns the module.
 func New() *Module { return &Module{} }
@@ -51,8 +69,8 @@ func (m *Module) Permissions() []contracts.Permission {
 	}
 }
 
-// Routes stays empty until the first handler lands.
-func (m *Module) Routes() []contracts.Route { return nil }
+// Routes returns the endpoints this module contributes.
+func (m *Module) Routes() []contracts.Route { return m.routes }
 
 // Subscriptions stays empty until the first consumer lands.
 func (m *Module) Subscriptions() []contracts.Subscription { return nil }

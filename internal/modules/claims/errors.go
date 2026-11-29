@@ -14,6 +14,12 @@ var (
 	ErrVersionConflict error = errs.New(errs.KindPrecondition, "claims.claim.version_conflict", "The claim changed since it was read; re-read it and retry with the current ETag.")
 	// ErrStatusConflict reports a mutation the claim status forbids.
 	ErrStatusConflict error = errs.New(errs.KindConflict, "claims.claim.status_conflict", "The claim status does not allow this change.")
+	// ErrWriteConflict reports a write that collided with an existing claim or
+	// line identifier. A unique-constraint violation never escapes as storage.*.
+	ErrWriteConflict error = errs.New(errs.KindConflict, "claims.claim.write_conflict", "The claim could not be stored because a value already exists.")
+	// ErrUnavailable reports a claim write the database could not accept; the
+	// caller may retry later.
+	ErrUnavailable error = errs.New(errs.KindUnavailable, "claims.claim.unavailable", "The claim could not be stored because the database is unavailable; retry later.")
 	// ErrCurrencyMismatch reports a line currency that differs from the claim.
 	ErrCurrencyMismatch error = errs.New(errs.KindInvalid, "claims.claim.currency_mismatch", "A line currency must equal the claim currency.")
 	// ErrLineRequired reports a claim without a line or a zero claimed total.

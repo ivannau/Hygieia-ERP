@@ -46,6 +46,7 @@ type recordingStore struct {
 	response   idempotency.StoredResponse
 	keyID      string
 	record     idempotency.Record
+	completed  idempotency.StoredResponse
 	events     *[]string
 }
 
@@ -69,8 +70,9 @@ func (s *recordingStore) Find(_ context.Context, _ postgres.Querier, _ idempoten
 	return found, nil
 }
 
-func (s *recordingStore) Complete(_ context.Context, _ postgres.Querier, _ string, _ idempotency.StoredResponse, _ int) error {
+func (s *recordingStore) Complete(_ context.Context, _ postgres.Querier, _ string, response idempotency.StoredResponse, _ int) error {
 	*s.events = append(*s.events, "complete")
+	s.completed = response
 	return nil
 }
 
@@ -309,4 +311,48 @@ func TestIdempotentLockTimeoutAnswersInProgress(t *testing.T) {
 		t.Fatalf("Retry-After = %q, want 1", got)
 	}
 	assertNoCommandOrComplete(t, events)
+}
+
+// TestMoneyClassStoresOnlyStatusAndHeaders pins A4: a money-class command may
+// carry a response body, but the replay record keeps only the status, Location,
+// and ETag so claim data never enters the idempotency table.
+func TestMoneyClassStoresOnlyStatusAndHeaders(t *testing.T) {
+	var events []string
+	store := &recordingStore{claimed: true, events: &events}
+	shell := testIdempotentShell(t, &recordingTransactor{events: &events}, store)
+
+	request := idempotentShellRequest(http.MethodPost, "/api/v1/claims/claims", "test-key-1234", `{}`, "req-money")
+	request = request.WithContext(WithIdempotencyClass(request.Context(), contracts.IdempotencyMoney))
+	recorder := httptest.NewRecorder()
+	shell.RunIdempotent(recorder, request, recordCommand(&events, Result{
+		Status:   http.StatusCreated,
+		Body:     map[string]string{"id": "claim-1"},
+		Version:  1,
+		Location: "/api/v1/claims/claims/claim-1",
+	}, nil))
+
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Body.String(); got != "" {
+		t.Fatalf("response body = %q, want empty", got)
+	}
+	if got := recorder.Header().Get("Location"); got != "/api/v1/claims/claims/claim-1" {
+		t.Fatalf("location = %q", got)
+	}
+	if got := recorder.Header().Get("ETag"); got != `"v1"` {
+		t.Fatalf("etag = %q, want \"v1\"", got)
+	}
+	if store.completed.Body != nil {
+		t.Fatalf("money class stored a body: %q", store.completed.Body)
+	}
+	if store.completed.ContentType != "" {
+		t.Fatalf("money class stored a content type: %q", store.completed.ContentType)
+	}
+	if store.completed.Location != "/api/v1/claims/claims/claim-1" || store.completed.ETag != `"v1"` {
+		t.Fatalf("stored response = %+v", store.completed)
+	}
+	if store.record.Class != contracts.IdempotencyMoney {
+		t.Fatalf("record class = %q, want money", store.record.Class)
+	}
 }
