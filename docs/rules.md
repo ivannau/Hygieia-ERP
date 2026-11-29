@@ -246,7 +246,7 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 ### R-DATA-002 — Up migrations are non-destructive
 **Rule.** An up migration MUST NOT contain `DROP`, `TRUNCATE`, or any other destructive DDL.
 **Why.** Each down migration owns reversal by dropping its module schema, so a destructive up would remove data while the ledger records a forward step.
-**Comply.** Put teardown in the `.down.sql` and use `create ... if not exists` in the `.up.sql`, as all seven module migrations do.
+**Comply.** Put teardown in the `.down.sql` and use `create ... if not exists` in the `.up.sql`, as all eight module migrations do.
 
 ### R-DATA-003 — Temporal and money column types
 **Rule.** Timestamp columns MUST be `timestamptz`, and money MUST be `bigint` minor units plus a `text` currency column.
@@ -277,7 +277,7 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 
 ### R-DOC-001 — README module map
 **Rule.** The README module table MUST list every module under `internal/modules`, with its declared dependencies, and MUST NOT list a module that is not compiled in.
-**Why.** The table names seven modules, `internal/app/app.go` constructs the same seven, and `archtest.TestExpectedModulesExist` fails when one is missing.
+**Why.** The table names eight modules, `internal/app/app.go` constructs the same eight, and `archtest.TestExpectedModulesExist` fails when one is missing.
 **Comply.** Update `README.md` and `internal/app/app.go` in the same change; list unbuilt modules in the Planned line, not the table.
 
 ### R-DOC-002 — Checker and index stay in step
@@ -323,7 +323,7 @@ These rules are binding for humans and AI agents in this repository. Enforcement
 
 ### R-WORK-003 — No speculative abstraction
 **Rule.** A change MUST NOT add an abstraction without a current second caller or a stated requirement, and MUST NOT refactor code outside the request.
-**Why.** The tree stays small with seven modules, one HTTP shell, and narrow ports such as `policy.Decider` and `migrate.Store`, so unused generality would be visible in review.
+**Why.** The tree stays small with eight modules, one HTTP shell, and narrow ports such as `policy.Decider` and `migrate.Store`, so unused generality would be visible in review.
 **Review question.** Does every new package, interface, or option have a second caller or a requirement in this change, and is every edited file needed for the request?
 
 ### R-WORK-004 — Content-bearing names
