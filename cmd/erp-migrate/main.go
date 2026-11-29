@@ -12,6 +12,7 @@ import (
 	"github.com/ivannau/hygieia-erp/internal/app"
 	"github.com/ivannau/hygieia-erp/internal/kernel/config"
 	"github.com/ivannau/hygieia-erp/internal/kernel/registry"
+	"github.com/ivannau/hygieia-erp/internal/platform/idempotency"
 	"github.com/ivannau/hygieia-erp/internal/platform/migrate"
 	"github.com/ivannau/hygieia-erp/internal/platform/migrate/pgstore"
 	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
@@ -33,7 +34,7 @@ func run(list, apply bool) error {
 	if err != nil {
 		return fmt.Errorf("module graph: %w", err)
 	}
-	sources := migrate.SourcesFromModules(modules.Order())
+	sources := append(migrate.SourcesFromModules(modules.Order()), idempotency.NewSource())
 	plan, err := migrate.Plan(sources)
 	if err != nil {
 		return err

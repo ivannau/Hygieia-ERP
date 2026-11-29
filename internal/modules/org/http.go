@@ -41,7 +41,7 @@ func toCompanyBody(company *Company) companyBody {
 func companyRoutes(api companyAPI) []contracts.Route {
 	return []contracts.Route{
 		{Method: http.MethodGet, Pattern: companyRoute, Permission: "org.facility.read", Handler: handleListCompanies(api)},
-		{Method: http.MethodPost, Pattern: companyRoute, Permission: "org.facility.write", Handler: handleCreateCompany(api)},
+		{Method: http.MethodPost, Pattern: companyRoute, Permission: "org.facility.write", Idempotency: contracts.IdempotencyBusiness, Handler: handleCreateCompany(api)},
 		{Method: http.MethodGet, Pattern: companyRoute + "/{id}", Permission: "org.facility.read", Handler: handleGetCompany(api)},
 		{Method: http.MethodPut, Pattern: companyRoute + "/{id}", Permission: "org.facility.write", Handler: handleUpdateCompany(api)},
 	}

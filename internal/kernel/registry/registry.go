@@ -175,6 +175,9 @@ func validateRoutes(byID map[string]contracts.Module) error {
 			if route.Handler == nil {
 				return fmt.Errorf("registry: module %q route %s %s has no handler", id, route.Method, route.Pattern)
 			}
+			if err := validateIdempotency(id, route); err != nil {
+				return err
+			}
 			key := route.Method + " " + route.Pattern
 			if owner, duplicate := owners[key]; duplicate {
 				return fmt.Errorf("registry: route %q is declared by both %q and %q", key, owner, id)
@@ -183,6 +186,33 @@ func validateRoutes(byID map[string]contracts.Module) error {
 		}
 	}
 	return nil
+}
+
+// validateIdempotency applies R-API-007's route metadata rule: every POST
+// declares a class, nothing else does, and a full-body class is limited to the
+// module that owns its own prefix.
+func validateIdempotency(id string, route contracts.Route) error {
+	isPOST := route.Method == "POST"
+	if isPOST && route.Idempotency == contracts.IdempotencyNone {
+		return fmt.Errorf("registry: module %q route %s %s must declare an idempotency class", id, route.Method, route.Pattern)
+	}
+	if !isPOST && route.Idempotency != contracts.IdempotencyNone {
+		return fmt.Errorf("registry: module %q route %s %s declares an idempotency class on a non-POST route", id, route.Method, route.Pattern)
+	}
+	switch route.Idempotency {
+	case contracts.IdempotencyNone, contracts.IdempotencyMoney:
+		return nil
+	case contracts.IdempotencyBusiness:
+		if id != "org" && id != "party" {
+			return fmt.Errorf("registry: module %q may not use the business idempotency class", id)
+		}
+		if !strings.HasPrefix(route.Pattern, "/api/v1/"+id+"/") {
+			return fmt.Errorf("registry: module %q route %s must live under /api/v1/%s/ for the business class", id, route.Pattern, id)
+		}
+		return nil
+	default:
+		return fmt.Errorf("registry: module %q route %s declares unknown idempotency class %q", id, route.Pattern, route.Idempotency)
+	}
 }
 
 func resolveOrder(byID map[string]contracts.Module) ([]contracts.Module, error) {

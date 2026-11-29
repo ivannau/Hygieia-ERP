@@ -3,6 +3,7 @@ package registry
 import (
 	"context"
 	"io/fs"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ type fakeModule struct {
 	schema   string
 	requires []string
 	perms    []contracts.Permission
+	routes   []contracts.Route
 	startErr error
 	journal  *[]string
 }
@@ -28,7 +30,7 @@ func (m *fakeModule) Schema() string {
 func (m *fakeModule) Requires() []string                  { return m.requires }
 func (m *fakeModule) Migrations() fs.FS                   { return nil }
 func (m *fakeModule) Permissions() []contracts.Permission { return m.perms }
-func (m *fakeModule) Routes() []contracts.Route           { return nil }
+func (m *fakeModule) Routes() []contracts.Route           { return m.routes }
 func (m *fakeModule) Subscriptions() []contracts.Subscription {
 	return nil
 }
@@ -90,6 +92,55 @@ func TestRejectsDuplicateID(t *testing.T) {
 	_, err := New([]contracts.Module{&fakeModule{id: "party"}, &fakeModule{id: "party"}})
 	if err == nil || !strings.Contains(err.Error(), "duplicate module ID") {
 		t.Fatalf("err = %v, want duplicate module ID", err)
+	}
+}
+
+func okHandler() http.Handler {
+	return http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+}
+
+func TestRejectsPOSTWithoutIdempotencyClass(t *testing.T) {
+	_, err := New([]contracts.Module{&fakeModule{id: "org", routes: []contracts.Route{
+		{Method: http.MethodPost, Pattern: "/api/v1/org/companies", Handler: okHandler()},
+	}}})
+	if err == nil || !strings.Contains(err.Error(), "idempotency class") {
+		t.Fatalf("err = %v, want an idempotency class error", err)
+	}
+}
+
+func TestRejectsClassOnNonPOST(t *testing.T) {
+	_, err := New([]contracts.Module{&fakeModule{id: "org", routes: []contracts.Route{
+		{Method: http.MethodGet, Pattern: "/api/v1/org/companies", Idempotency: contracts.IdempotencyBusiness, Handler: okHandler()},
+	}}})
+	if err == nil || !strings.Contains(err.Error(), "non-POST") {
+		t.Fatalf("err = %v, want a non-POST class error", err)
+	}
+}
+
+func TestAcceptsBusinessOnOwnPrefix(t *testing.T) {
+	_, err := New([]contracts.Module{&fakeModule{id: "org", routes: []contracts.Route{
+		{Method: http.MethodPost, Pattern: "/api/v1/org/companies", Idempotency: contracts.IdempotencyBusiness, Handler: okHandler()},
+	}}})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+}
+
+func TestRejectsBusinessOnForeignPrefix(t *testing.T) {
+	_, err := New([]contracts.Module{&fakeModule{id: "party", routes: []contracts.Route{
+		{Method: http.MethodPost, Pattern: "/api/v1/org/companies", Idempotency: contracts.IdempotencyBusiness, Handler: okHandler()},
+	}}})
+	if err == nil || !strings.Contains(err.Error(), "/api/v1/party/") {
+		t.Fatalf("err = %v, want an own-prefix error", err)
+	}
+}
+
+func TestRejectsBusinessOutsideAllowlist(t *testing.T) {
+	_, err := New([]contracts.Module{&fakeModule{id: "billing", routes: []contracts.Route{
+		{Method: http.MethodPost, Pattern: "/api/v1/billing/invoices", Idempotency: contracts.IdempotencyBusiness, Handler: okHandler()},
+	}}})
+	if err == nil || !strings.Contains(err.Error(), "business idempotency class") {
+		t.Fatalf("err = %v, want an allowlist error", err)
 	}
 }
 

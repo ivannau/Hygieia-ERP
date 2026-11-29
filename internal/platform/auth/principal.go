@@ -5,8 +5,11 @@ package auth
 
 import "context"
 
-// Principal is the authenticated caller.
+// Principal is the authenticated caller. Issuer identifies the namespace the
+// subject belongs to, so development identities cannot share an idempotency key
+// namespace with a real deployment.
 type Principal struct {
+	Issuer  string
 	Subject string
 	Roles   []string
 }

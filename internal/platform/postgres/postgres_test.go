@@ -22,6 +22,8 @@ func TestMapErrorKinds(t *testing.T) {
 		{"serialization", &pgconn.PgError{Code: "40001"}, errs.KindConflict},
 		{"deadlock", &pgconn.PgError{Code: "40P01"}, errs.KindConflict},
 		{"no rows", pgx.ErrNoRows, errs.KindNotFound},
+		{"lock timeout", &pgconn.PgError{Code: "55P03"}, errs.KindUnavailable},
+		{"statement timeout", &pgconn.PgError{Code: "57014"}, errs.KindUnavailable},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -37,6 +39,21 @@ func TestMapErrorPassesUnknownErrors(t *testing.T) {
 	mapped := MapError(cause)
 	if mapped != cause {
 		t.Fatalf("MapError changed an unknown error: %v", mapped)
+	}
+}
+
+func TestTimeoutSentinels(t *testing.T) {
+	locked := MapError(&pgconn.PgError{Code: "55P03"})
+	if !IsLockTimeout(locked) {
+		t.Fatalf("lock timeout not recognised: %v", locked)
+	}
+	cancelled := MapError(&pgconn.PgError{Code: "57014"})
+	if !IsStatementTimeout(cancelled) {
+		t.Fatalf("statement timeout not recognised: %v", cancelled)
+	}
+	var classified *errs.Error
+	if !errors.As(cancelled, &classified) || classified.Code != "request.timeout" {
+		t.Fatalf("statement timeout code = %v", classified)
 	}
 }
 

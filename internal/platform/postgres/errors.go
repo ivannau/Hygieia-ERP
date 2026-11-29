@@ -11,12 +11,26 @@ import (
 
 // SQLSTATE codes the adapter translates into domain kinds.
 const (
+	codeLockNotAvailable    = "55P03"
+	codeQueryCanceled       = "57014"
 	codeUniqueViolation     = "23505"
 	codeForeignKeyViolation = "23503"
 	codeCheckViolation      = "23514"
 	codeSerialization       = "40001"
 	codeDeadlock            = "40P01"
 )
+
+// ErrLockTimeout marks a statement that waited too long for a row lock.
+var ErrLockTimeout error = errs.New(errs.KindUnavailable, "service.unavailable", "The row is locked by another transaction; retry later.")
+
+// ErrStatementTimeout marks a statement cancelled by a timeout or a client.
+var ErrStatementTimeout error = errs.New(errs.KindUnavailable, "request.timeout", "The request took too long and was cancelled.")
+
+// IsLockTimeout reports whether err came from a lock wait that timed out.
+func IsLockTimeout(err error) bool { return errors.Is(err, ErrLockTimeout) }
+
+// IsStatementTimeout reports whether err came from a cancelled statement.
+func IsStatementTimeout(err error) bool { return errors.Is(err, ErrStatementTimeout) }
 
 // MapError translates a driver error into the process error vocabulary. Anything
 // unrecognised is returned unchanged so the transport reports it as internal
@@ -41,6 +55,10 @@ func MapError(err error) error {
 		return errs.Wrap(errs.KindInvalid, "storage.check_violation", "value violates a database constraint", err)
 	case codeSerialization, codeDeadlock:
 		return errs.Wrap(errs.KindConflict, "storage.serialization_failure", "transaction must be retried", err)
+	case codeLockNotAvailable:
+		return errs.Wrap(errs.KindUnavailable, "service.unavailable", "The row is locked by another transaction; retry later.", errors.Join(ErrLockTimeout, err))
+	case codeQueryCanceled:
+		return errs.Wrap(errs.KindUnavailable, "request.timeout", "The request took too long and was cancelled.", errors.Join(ErrStatementTimeout, err))
 	default:
 		return err
 	}

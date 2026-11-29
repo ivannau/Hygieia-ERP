@@ -71,6 +71,7 @@ func withDevScope(enabled bool) func(http.Handler) http.Handler {
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := auth.With(r.Context(), auth.Principal{
+				Issuer:  "urn:hygieia:dev",
 				Subject: r.Header.Get("X-Dev-Subject"),
 				Roles:   splitList(r.Header.Get("X-Dev-Roles")),
 			})

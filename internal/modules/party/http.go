@@ -55,7 +55,7 @@ func toInput(payload partyPayload) Input {
 func partyRoutes(api partyAPI) []contracts.Route {
 	return []contracts.Route{
 		{Method: http.MethodGet, Pattern: partyRoute, Permission: "party.party.read", Handler: handleListParties(api)},
-		{Method: http.MethodPost, Pattern: partyRoute, Permission: "party.party.write", Handler: handleCreateParty(api)},
+		{Method: http.MethodPost, Pattern: partyRoute, Permission: "party.party.write", Idempotency: contracts.IdempotencyBusiness, Handler: handleCreateParty(api)},
 		{Method: http.MethodGet, Pattern: partyRoute + "/{id}", Permission: "party.party.read", Handler: handleGetParty(api)},
 		{Method: http.MethodPut, Pattern: partyRoute + "/{id}", Permission: "party.party.write", Handler: handleUpdateParty(api)},
 	}
