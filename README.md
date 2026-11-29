@@ -45,15 +45,20 @@ These rules are executable: `go test ./internal/archtest`.
 
 ## Database
 
-`make test-integration` runs the repository tests against a real PostgreSQL
-database. Apply the module migrations first, then point `ERP_TEST_DSN` at it:
+`make test-integration` is the manual database gate. It runs the repository and
+idempotency suites against a real PostgreSQL server: the claim and replay path
+end to end, concurrent identical POSTs that must produce one row and one id, a
+reused key, an expired record, the retention sweep, and statement-timeout
+classification. Apply the migrations first, then point `ERP_TEST_DSN` at the
+database:
 
 ```sh
 ERP_TEST_DSN='postgres://erp:erp@127.0.0.1:5552/erp?sslmode=disable' make test-integration
 ```
 
-`make verify` compiles those tests but skips them, because they carry the
-`integration` build tag.
+The suite skips itself when `ERP_TEST_DSN` is unset. `make verify` compiles
+those tests but does not run them, because they carry the `integration` build
+tag.
 
 ## Formal models
 
@@ -131,8 +136,11 @@ manager, error mapping, retry of serialization failures) backs the `org` and
 `/api/v1` answers failures with RFC 9457 `application/problem+json` and success
 with the resource itself; collections are `{items, next_cursor}` with keyset
 paging. A stale precondition is 412, an absent resource 404, a semantic failure
-422 with per-field `errors[]`. Handler and repository tests run in `make verify`;
-repository integration tests need a database.
+422 with per-field `errors[]`. Every POST claims its `Idempotency-Key` in the
+same transaction as the mutation; a replay returns the stored response marked
+`Idempotency-Replayed`, a reused key with another body is 422, and an expired
+record is 410. Handler and shell tests run in `make verify`; the integration
+suite needs a database.
 
 `make migrate-up` applies module migrations and records them; `make migrate-list`
 prints the plan without a database.

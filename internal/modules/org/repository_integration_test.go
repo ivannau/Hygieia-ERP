@@ -174,3 +174,31 @@ func TestFacilityKeepsTimezone(t *testing.T) {
 		t.Fatalf("timezone = %q", loaded.Timezone)
 	}
 }
+
+func deleteCompanyRow(t *testing.T, pool *postgres.Pool, id string) {
+	t.Helper()
+	if _, err := pool.Querier().Exec(context.Background(), "delete from org.company where id = $1", id); err != nil {
+		t.Logf("cleanup company %s: %v", id, err)
+	}
+}
+
+func companyRowCountByCode(t *testing.T, pool *postgres.Pool, code string) int {
+	t.Helper()
+	rows, err := pool.Querier().Query(context.Background(), "select id from org.company where code = $1", code)
+	if err != nil {
+		t.Fatalf("count companies: %v", err)
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatalf("scan company: %v", err)
+		}
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("count companies: %v", err)
+	}
+	return count
+}
