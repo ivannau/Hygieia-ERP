@@ -52,6 +52,18 @@ func (s stubStore) Complete(context.Context, postgres.Querier, string, idempoten
 	return nil
 }
 
+// recordingStore records the responses the shell completes, so a test can prove
+// a money-class transition stores no body and no content type.
+type recordingStore struct {
+	stubStore
+	completed []idempotency.StoredResponse
+}
+
+func (s *recordingStore) Complete(_ context.Context, _ postgres.Querier, _ string, response idempotency.StoredResponse, _ int) error {
+	s.completed = append(s.completed, response)
+	return nil
+}
+
 // testShellWithStore returns a stub shell and the fingerprinter it uses, so a
 // replay test can supply a stored record with the request's own fingerprint.
 func testShellWithStore(t *testing.T, store idempotency.Store) (*httpapi.Shell, *idempotency.Fingerprinter) {
@@ -116,6 +128,19 @@ type fakeClaimAPI struct {
 	replaceDiagnosesCalls   int
 	replaceDiagnosesVersion int64
 	replaceDiagnosesInput   []DiagnosisInput
+
+	submitCalls    int
+	submitVersion  int64
+	submitPayerRef string
+
+	decideCalls         int
+	decideVersion       int64
+	decideDecision      Decision
+	decideApprovedMinor *int64
+	decidePayerRef      string
+
+	voidCalls   int
+	voidVersion int64
 }
 
 func (f *fakeClaimAPI) Create(_ context.Context, _ postgres.Querier, _ contracts.TenantScope, input Input) (*Claim, error) {
@@ -156,6 +181,37 @@ func (f *fakeClaimAPI) Update(_ context.Context, _ postgres.Querier, _ contracts
 		return nil, f.failure
 	}
 	return &Claim{ID: id, Version: version + 1, Status: StatusDraft}, nil
+}
+
+func (f *fakeClaimAPI) Submit(_ context.Context, _ postgres.Querier, _ contracts.TenantScope, _ string, version int64, payerRef string) (int64, error) {
+	f.submitCalls++
+	f.submitVersion = version
+	f.submitPayerRef = payerRef
+	if f.failure != nil {
+		return 0, f.failure
+	}
+	return version + 1, nil
+}
+
+func (f *fakeClaimAPI) Decide(_ context.Context, _ postgres.Querier, _ contracts.TenantScope, _ string, version int64, decision Decision, approvedMinor *int64, payerRef string) (int64, error) {
+	f.decideCalls++
+	f.decideVersion = version
+	f.decideDecision = decision
+	f.decideApprovedMinor = approvedMinor
+	f.decidePayerRef = payerRef
+	if f.failure != nil {
+		return 0, f.failure
+	}
+	return version + 1, nil
+}
+
+func (f *fakeClaimAPI) Void(_ context.Context, _ postgres.Querier, _ contracts.TenantScope, _ string, version int64) (int64, error) {
+	f.voidCalls++
+	f.voidVersion = version
+	if f.failure != nil {
+		return 0, f.failure
+	}
+	return version + 1, nil
 }
 
 func (f *fakeClaimAPI) GetDiagnoses(_ context.Context, _ contracts.TenantScope, id string) (*DiagnosisSet, error) {
@@ -215,6 +271,9 @@ func TestClaimRouteContract(t *testing.T) {
 		http.MethodGet + " " + claimRoute:                     {permission: "claims.claim.read", idempotency: contracts.IdempotencyNone},
 		http.MethodGet + " " + claimRoute + "/{id}":           {permission: "claims.claim.read", idempotency: contracts.IdempotencyNone},
 		http.MethodPut + " " + claimRoute + "/{id}":           {permission: "claims.claim.write", idempotency: contracts.IdempotencyNone},
+		http.MethodPost + " " + claimRoute + "/{id}/submit":   {permission: "claims.claim.write", idempotency: contracts.IdempotencyMoney},
+		http.MethodPost + " " + claimRoute + "/{id}/decision": {permission: "claims.claim.write", idempotency: contracts.IdempotencyMoney},
+		http.MethodPost + " " + claimRoute + "/{id}/void":     {permission: "claims.claim.write", idempotency: contracts.IdempotencyMoney},
 		http.MethodGet + " " + claimRoute + "/{id}/diagnoses": {permission: "claims.diagnosis.read", idempotency: contracts.IdempotencyNone},
 		http.MethodPut + " " + claimRoute + "/{id}/diagnoses": {permission: "claims.diagnosis.write", idempotency: contracts.IdempotencyNone},
 	}
@@ -607,6 +666,374 @@ func TestUpdateClaimSendsParsedBodyAndVersion(t *testing.T) {
 	}
 }
 
+// int64Pointer returns a pointer to value, for an optional JSON integer.
+func int64Pointer(value int64) *int64 { return &value }
+
+// transitionRequest builds a money-class POST with If-Match when one is given.
+func transitionRequest(target, body, ifMatch string) *http.Request {
+	request := idempotentClaimRequest(http.MethodPost, target, body)
+	if ifMatch != "" {
+		request.Header.Set("If-Match", ifMatch)
+	}
+	return request
+}
+
+func TestSubmitClaim(t *testing.T) {
+	api := &fakeClaimAPI{}
+	recorder := httptest.NewRecorder()
+	claimMux(t, api).ServeHTTP(recorder,
+		transitionRequest(claimRoute+"/claim-1/submit", `{"payer_claim_ref":"BPJS-1"}`, `"v2"`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("ETag"); got != `"v3"` {
+		t.Fatalf("etag = %q, want \"v3\"", got)
+	}
+	if recorder.Body.Len() != 0 {
+		t.Fatalf("submit body = %q, want empty", recorder.Body.String())
+	}
+	if api.submitCalls != 1 || api.submitVersion != 2 || api.submitPayerRef != "BPJS-1" {
+		t.Fatalf("submit call = %d version %d payer %q", api.submitCalls, api.submitVersion, api.submitPayerRef)
+	}
+}
+
+func TestSubmitClaimAcceptsEmptyBody(t *testing.T) {
+	for _, body := range []string{"", "{}", " \n"} {
+		t.Run("body "+body, func(t *testing.T) {
+			api := &fakeClaimAPI{}
+			recorder := httptest.NewRecorder()
+			claimMux(t, api).ServeHTTP(recorder, transitionRequest(claimRoute+"/claim-1/submit", body, `"v1"`))
+			if recorder.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+			}
+			if api.submitCalls != 1 || api.submitPayerRef != "" {
+				t.Fatalf("submit call = %d payer %q", api.submitCalls, api.submitPayerRef)
+			}
+		})
+	}
+}
+
+func TestDecisionClaim(t *testing.T) {
+	api := &fakeClaimAPI{}
+	recorder := httptest.NewRecorder()
+	claimMux(t, api).ServeHTTP(recorder,
+		transitionRequest(claimRoute+"/claim-1/decision",
+			`{"decision":"accepted","approved_minor":1100000,"payer_claim_ref":"BPJS-9"}`, `"v2"`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("ETag"); got != `"v3"` {
+		t.Fatalf("etag = %q, want \"v3\"", got)
+	}
+	if recorder.Body.Len() != 0 {
+		t.Fatalf("decision body = %q, want empty", recorder.Body.String())
+	}
+	if api.decideCalls != 1 || api.decideVersion != 2 || api.decideDecision != DecisionAccepted {
+		t.Fatalf("decide call = %d version %d decision %q", api.decideCalls, api.decideVersion, api.decideDecision)
+	}
+	if api.decideApprovedMinor == nil || *api.decideApprovedMinor != 1100000 {
+		t.Fatalf("approved = %v, want 1100000", api.decideApprovedMinor)
+	}
+	if api.decidePayerRef != "BPJS-9" {
+		t.Fatalf("payer ref = %q", api.decidePayerRef)
+	}
+}
+
+func TestDecisionClaimWithoutApprovedAmount(t *testing.T) {
+	api := &fakeClaimAPI{}
+	recorder := httptest.NewRecorder()
+	claimMux(t, api).ServeHTTP(recorder,
+		transitionRequest(claimRoute+"/claim-1/decision", `{"decision":"rejected"}`, `"v1"`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if api.decideDecision != DecisionRejected || api.decideApprovedMinor != nil {
+		t.Fatalf("decision = %q approved %v", api.decideDecision, api.decideApprovedMinor)
+	}
+}
+
+func TestVoidClaim(t *testing.T) {
+	api := &fakeClaimAPI{}
+	recorder := httptest.NewRecorder()
+	claimMux(t, api).ServeHTTP(recorder, transitionRequest(claimRoute+"/claim-1/void", "", `"v3"`))
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want 204: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("ETag"); got != `"v4"` {
+		t.Fatalf("etag = %q, want \"v4\"", got)
+	}
+	if recorder.Body.Len() != 0 {
+		t.Fatalf("void body = %q, want empty", recorder.Body.String())
+	}
+	if api.voidCalls != 1 || api.voidVersion != 3 {
+		t.Fatalf("void call = %d version %d", api.voidCalls, api.voidVersion)
+	}
+}
+
+func TestTransitionsRequireIfMatch(t *testing.T) {
+	tests := []struct {
+		name   string
+		target string
+		body   string
+	}{
+		{name: "submit", target: claimRoute + "/claim-1/submit", body: "{}"},
+		{name: "decision", target: claimRoute + "/claim-1/decision", body: `{"decision":"accepted","approved_minor":1}`},
+		{name: "void", target: claimRoute + "/claim-1/void"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			api := &fakeClaimAPI{}
+			recorder := httptest.NewRecorder()
+			claimMux(t, api).ServeHTTP(recorder, transitionRequest(test.target, test.body, ""))
+			if recorder.Code != http.StatusPreconditionRequired {
+				t.Fatalf("status = %d, want 428: %s", recorder.Code, recorder.Body.String())
+			}
+			if got := problemCode(t, recorder); got != "http.precondition_required" {
+				t.Fatalf("code = %q", got)
+			}
+			if api.submitCalls+api.decideCalls+api.voidCalls != 0 {
+				t.Fatal("a transition ran without If-Match")
+			}
+		})
+	}
+}
+
+func TestTransitionsRejectMalformedIfMatch(t *testing.T) {
+	tests := []struct {
+		name   string
+		target string
+		body   string
+	}{
+		{name: "submit", target: claimRoute + "/claim-1/submit", body: "{}"},
+		{name: "decision", target: claimRoute + "/claim-1/decision", body: `{"decision":"rejected"}`},
+		{name: "void", target: claimRoute + "/claim-1/void"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			api := &fakeClaimAPI{}
+			recorder := httptest.NewRecorder()
+			claimMux(t, api).ServeHTTP(recorder, transitionRequest(test.target, test.body, `"v0"`))
+			if recorder.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400: %s", recorder.Code, recorder.Body.String())
+			}
+			if got := problemCode(t, recorder); got != "http.precondition_invalid" {
+				t.Fatalf("code = %q", got)
+			}
+		})
+	}
+}
+
+func TestTransitionConflicts(t *testing.T) {
+	conflicts := []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{name: "stale version", err: ErrVersionConflict, status: http.StatusPreconditionFailed, code: "claims.claim.version_conflict"},
+		{name: "wrong status", err: ErrStatusConflict, status: http.StatusConflict, code: "claims.claim.status_conflict"},
+		{name: "absent", err: ErrNotFound, status: http.StatusNotFound, code: "claims.claim.not_found"},
+		{name: "payer reference", err: ErrPayerReferenceConflict, status: http.StatusConflict, code: "claims.claim.payer_reference_conflict"},
+	}
+	routes := []struct {
+		name   string
+		target string
+		body   string
+	}{
+		{name: "submit", target: claimRoute + "/claim-1/submit", body: "{}"},
+		{name: "decision", target: claimRoute + "/claim-1/decision", body: `{"decision":"rejected"}`},
+		{name: "void", target: claimRoute + "/claim-1/void"},
+	}
+	for _, route := range routes {
+		for _, conflict := range conflicts {
+			t.Run(route.name+" "+conflict.name, func(t *testing.T) {
+				recorder := httptest.NewRecorder()
+				claimMux(t, &fakeClaimAPI{failure: conflict.err}).ServeHTTP(recorder,
+					transitionRequest(route.target, route.body, `"v2"`))
+				if recorder.Code != conflict.status {
+					t.Fatalf("status = %d, want %d: %s", recorder.Code, conflict.status, recorder.Body.String())
+				}
+				if got := problemCode(t, recorder); got != conflict.code {
+					t.Fatalf("code = %q, want %q", got, conflict.code)
+				}
+			})
+		}
+	}
+}
+
+func TestTransitionValidation(t *testing.T) {
+	claim := Claim{ClaimedMinor: 1000, Lines: []ClaimLine{{AmountMinor: 1000}}}
+	tests := []struct {
+		name    string
+		target  string
+		body    string
+		failure error
+		code    string
+		pointer string
+	}{
+		{
+			name:    "unknown decision",
+			target:  claimRoute + "/claim-1/decision",
+			body:    `{"decision":"maybe"}`,
+			failure: ValidateDecision(claim, Decision("maybe"), nil),
+			code:    "claims.claim.validation_failed",
+			pointer: "/decision",
+		},
+		{
+			name:    "accepted without approved amount",
+			target:  claimRoute + "/claim-1/decision",
+			body:    `{"decision":"accepted"}`,
+			failure: ValidateDecision(claim, DecisionAccepted, nil),
+			code:    "claims.claim.validation_failed",
+			pointer: "/approved_minor",
+		},
+		{
+			name:    "accepted above claimed",
+			target:  claimRoute + "/claim-1/decision",
+			body:    `{"decision":"accepted","approved_minor":1001}`,
+			failure: ValidateDecision(claim, DecisionAccepted, int64Pointer(1001)),
+			code:    "claims.claim.approved_exceeds_claim",
+			pointer: "/approved_minor",
+		},
+		{
+			name:    "rejected with approved amount",
+			target:  claimRoute + "/claim-1/decision",
+			body:    `{"decision":"rejected","approved_minor":1}`,
+			failure: ValidateDecision(claim, DecisionRejected, int64Pointer(1)),
+			code:    "claims.claim.validation_failed",
+			pointer: "/approved_minor",
+		},
+		{
+			name:    "submit without primary diagnosis",
+			target:  claimRoute + "/claim-1/submit",
+			body:    "{}",
+			failure: ValidateSubmission(claim, false),
+			code:    "claims.claim.diagnosis_required",
+		},
+		{
+			name:    "submit with zero total",
+			target:  claimRoute + "/claim-1/submit",
+			body:    "{}",
+			failure: ValidateSubmission(Claim{Lines: []ClaimLine{{}}}, true),
+			code:    "claims.claim.line_required",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if test.failure == nil {
+				t.Fatal("the fixture must be invalid")
+			}
+			recorder := httptest.NewRecorder()
+			claimMux(t, &fakeClaimAPI{failure: test.failure}).ServeHTTP(recorder,
+				transitionRequest(test.target, test.body, `"v2"`))
+			if recorder.Code != http.StatusUnprocessableEntity {
+				t.Fatalf("status = %d, want 422: %s", recorder.Code, recorder.Body.String())
+			}
+			if got := problemCode(t, recorder); got != test.code {
+				t.Fatalf("code = %q, want %q", got, test.code)
+			}
+			if test.pointer != "" {
+				fields := problemFields(t, recorder)
+				if len(fields) == 0 || fields[0].Pointer != test.pointer {
+					t.Fatalf("fields = %+v, want pointer %q", fields, test.pointer)
+				}
+			}
+		})
+	}
+}
+
+func TestDecisionClaimRequiresBody(t *testing.T) {
+	api := &fakeClaimAPI{}
+	recorder := httptest.NewRecorder()
+	claimMux(t, api).ServeHTTP(recorder, transitionRequest(claimRoute+"/claim-1/decision", "", `"v1"`))
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := problemCode(t, recorder); got != "http.body_invalid" {
+		t.Fatalf("code = %q", got)
+	}
+	if api.decideCalls != 0 {
+		t.Fatalf("decide calls = %d, want 0", api.decideCalls)
+	}
+}
+
+func TestDecisionClaimRejectsUnknownField(t *testing.T) {
+	api := &fakeClaimAPI{}
+	recorder := httptest.NewRecorder()
+	claimMux(t, api).ServeHTTP(recorder,
+		transitionRequest(claimRoute+"/claim-1/decision",
+			`{"decision":"accepted","approved_minor":1,"approved":1}`, `"v1"`))
+	if recorder.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := problemCode(t, recorder); got != "http.field_unknown" {
+		t.Fatalf("code = %q", got)
+	}
+	if api.decideCalls != 0 {
+		t.Fatalf("decide calls = %d, want 0", api.decideCalls)
+	}
+}
+
+func TestTransitionStoresNoResponseBody(t *testing.T) {
+	store := &recordingStore{stubStore: stubStore{claimed: true}}
+	shell, _ := testShellWithStore(t, store)
+	api := &fakeClaimAPI{}
+	recorder := httptest.NewRecorder()
+	claimMuxWithShell(t, api, shell).ServeHTTP(recorder,
+		transitionRequest(claimRoute+"/claim-1/decision", `{"decision":"rejected"}`, `"v2"`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if len(store.completed) != 1 {
+		t.Fatalf("completed records = %d, want 1", len(store.completed))
+	}
+	stored := store.completed[0]
+	if stored.Body != nil || stored.ContentType != "" {
+		t.Fatalf("money-class transition stored a body: %+v", stored)
+	}
+	if stored.Status != http.StatusOK || stored.ETag != `"v3"` {
+		t.Fatalf("stored response = %+v", stored)
+	}
+}
+
+func TestSubmitClaimReplayReturnsStoredResponse(t *testing.T) {
+	store := &stubStore{}
+	shell, keys := testShellWithStore(t, store)
+	path := claimRoute + "/claim-1/submit"
+	fingerprint := keys.Fingerprint(idempotency.Scope{
+		Company:  "company-1",
+		Facility: "facility-1",
+		Issuer:   "urn:test",
+		Subject:  "tester",
+		Method:   http.MethodPost,
+		Path:     path,
+	}, []byte("{}"))
+	store.found = &idempotency.Found{
+		Fingerprint: fingerprint,
+		KeyID:       keys.KeyID(),
+		Replayable:  true,
+		Response:    idempotency.StoredResponse{Status: http.StatusOK, ETag: `"v3"`},
+	}
+	api := &fakeClaimAPI{}
+	recorder := httptest.NewRecorder()
+	claimMuxWithShell(t, api, shell).ServeHTTP(recorder, transitionRequest(path, "{}", `"v2"`))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("ETag"); got != `"v3"` {
+		t.Fatalf("etag = %q, want \"v3\"", got)
+	}
+	if got := recorder.Header().Get("Idempotency-Replayed"); got != "true" {
+		t.Fatalf("Idempotency-Replayed = %q, want true", got)
+	}
+	if recorder.Body.Len() != 0 {
+		t.Fatalf("replay body = %q, want empty", recorder.Body.String())
+	}
+	if api.submitCalls != 0 {
+		t.Fatalf("submit calls = %d, want 0 on a replay", api.submitCalls)
+	}
+}
+
 func TestGetClaimDiagnoses(t *testing.T) {
 	created := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	api := &fakeClaimAPI{diagnosisSet: &DiagnosisSet{
@@ -922,6 +1349,9 @@ func TestHandlersRequireTenantScope(t *testing.T) {
 		{name: "list", method: http.MethodGet, target: claimRoute},
 		{name: "get", method: http.MethodGet, target: claimRoute + "/claim-1"},
 		{name: "update", method: http.MethodPut, target: claimRoute + "/claim-1"},
+		{name: "submit", method: http.MethodPost, target: claimRoute + "/claim-1/submit"},
+		{name: "decision", method: http.MethodPost, target: claimRoute + "/claim-1/decision"},
+		{name: "void", method: http.MethodPost, target: claimRoute + "/claim-1/void"},
 		{name: "diagnoses get", method: http.MethodGet, target: claimRoute + "/claim-1/diagnoses"},
 		{name: "diagnoses replace", method: http.MethodPut, target: claimRoute + "/claim-1/diagnoses"},
 	}

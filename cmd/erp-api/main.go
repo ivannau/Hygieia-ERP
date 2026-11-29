@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ivannau/hygieia-erp/internal/app"
+	"github.com/ivannau/hygieia-erp/internal/kernel/clock"
 	"github.com/ivannau/hygieia-erp/internal/kernel/config"
 	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
 	"github.com/ivannau/hygieia-erp/internal/kernel/registry"
@@ -69,6 +70,7 @@ func run() error {
 		Querier: pool.Querier(),
 		Shell:   shell,
 		IDs:     ids.New(),
+		Clock:   clock.System{},
 	}))
 	if err != nil {
 		return fmt.Errorf("module graph: %w", err)

@@ -1,6 +1,6 @@
 # Claims module design
 
-> **Status: Approved design. Slices 1–3 implemented; slice 4 planned.** The `claims` module, schema, draft create/read/list/update routes, and permission-gated diagnosis routes exist. Submission, adjudication, and void are planned: their sections describe the design, not implemented behavior.
+> **Status: Approved design. Slices 1–4 implemented.** The `claims` module, schema, draft create/read/list/update routes, permission-gated diagnosis routes, and the submit, decision, and void transitions exist. Payment posting, the payer connector, and named-role enforcement remain planned.
 >
 > **Ships as:** `internal/modules/claims`, schema `claims`, migration pair `20261129T100000_claims_init.up.sql` / `.down.sql`.
 
@@ -174,7 +174,7 @@ Down migration: `drop schema if exists claims cascade;`, matching the existing d
 Notes:
 
 - Child rows inherit the claim's scope; they carry `version` because draft lines and diagnoses are replaced and optimistically guarded through the header version. The topology already records the known limitation that child scope is not independently constrained.
-- `created_at` and `updated_at` use database time; `submitted_at` and `decided_at` will be set from an injected `clock.Clock` in the service so tests use `clock.Fixed`.
+- `created_at` and `updated_at` use database time; `submitted_at` and `decided_at` are set from an injected `clock.Clock` in the service so tests use `clock.Fixed`.
 - No PII in errors or logs. Claim responses contain billing identifiers; the design keeps them out of the idempotency table by using the body-less class (A4).
 
 ## 5. HTTP API
@@ -269,13 +269,13 @@ Declared codes, no `storage.*`, no driver text, no diagnosis codes in problem de
 ## 6. Module wiring and existing files
 
 - `internal/modules/claims/`: `module.go`, `domain.go`, `errors.go`, `validation.go`, `repository.go`, `service.go`, `http.go`, migrations, unit and integration tests.
-- `internal/app/app.go`: construct `claims.New()` and, when `Deps.Querier` is non-nil, `WithHandlers(claims.Deps{Querier, Shell, IDs})`. A `Clock clock.Clock` dependency will be added with the transition slice, not present today: `cmd/erp-api` will supply `clock.System{}`, and `app.Modules` will fall back to `clock.System{}` when nil so the migration planner and worker keep working.
+- `internal/app/app.go`: construct `claims.New()` and, when `Deps.Querier` is non-nil, `WithHandlers(claims.Deps{Querier, Shell, IDs, Clock})`. `Deps.Clock` is a `clock.Clock`: `cmd/erp-api` supplies `clock.System{}`, and `app.Modules` falls back to `clock.System{}` when nil so the migration planner and worker keep working without a clock.
 - `internal/archtest/arch_test.go`: `"claims"` is in the expected module list. This is the module-set update, not a weakened rule.
 - `README.md`: the `claims` row is present with dependencies `org`, `party`; `claims` is not in the planned line.
-- `docs/topology.md`: the Claims row is `authoritative (\`claims\`)`; the claim data-class paragraph states what is implemented (draft header and lines, coded diagnoses behind `claims.diagnosis.read`/`claims.diagnosis.write`, `policy.AllowAll` today) and what remains planned (named-role policy, connector, retention).
+- `docs/topology.md`: the Claims row is `authoritative (\`claims\`)`; the claim data-class paragraph states what is implemented (claim header and lines, submission, adjudication, void, coded diagnoses behind `claims.diagnosis.read`/`claims.diagnosis.write`, `policy.AllowAll` today) and what remains planned (named-role policy, connector, retention).
 - `contracts/`, `cmd/check-rules`, `docs/rules.md`, `tools/deps.allow`, and the `verify` target do not change. No new Go dependency.
 - The registry's `business` allowlist does not change because every claim POST uses the `money` class (A4).
-- `postgres.IsUniqueViolation` exists beside the timeout predicates. Draft writes keep the adapter's non-retryable classifications inside the module: unique collisions map to `ErrWriteConflict` (`claims.claim.write_conflict`), database check and foreign-key violations map to `ErrValidation`, exhausted retries map to `ErrUnavailable` (`claims.claim.unavailable`), and no non-retryable `storage.*` code reaches the transport. Serialization failures and deadlocks pass through unchanged so `postgres.TxManager` retries them; when that retry budget is exhausted the manager returns the platform's `service.unavailable` (503) with the driver cause wrapped for logs, so no `storage.*` code is client-visible. Slice 4 maps the payer-reference index to `ErrPayerReferenceConflict`.
+- `postgres.IsUniqueViolation` exists beside the timeout predicates. Draft writes keep the adapter's non-retryable classifications inside the module: unique collisions map to `ErrWriteConflict` (`claims.claim.write_conflict`), database check and foreign-key violations map to `ErrValidation`, exhausted retries map to `ErrUnavailable` (`claims.claim.unavailable`), and no non-retryable `storage.*` code reaches the transport. Serialization failures and deadlocks pass through unchanged so `postgres.TxManager` retries them; when that retry budget is exhausted the manager returns the platform's `service.unavailable` (503) with the driver cause wrapped for logs, so no `storage.*` code is client-visible. The submit and decision transitions map the payer-reference index to `ErrPayerReferenceConflict`.
 - No events and no background work: `Subscriptions` empty, `Start`/`Stop` no-ops.
 
 ## 7. Tests
@@ -313,7 +313,7 @@ Each slice is one commit and runs `make verify`; SQL changes also run `make test
 1. **`claims: add the claim register schema and module`** — module.go, migration pair, domain/errors/validation, app wiring, README, archtest expected list. No routes yet. `go run ./cmd/erp-migrate -list` accepts the pair.
 2. **`claims: serve draft claims`** — repository, service, create/get/list/update with lines; handler tests; repository integration tests; idempotency e2e for create, replay, reuse, and the eight-way concurrency case.
 3. **`claims: expose coded diagnoses`** — diagnosis repository/service/routes behind `claims.diagnosis.read` and `claims.diagnosis.write`, their tests, and the topology update.
-4. **`claims: record submission and adjudication`** — will add the submit, decision, and void transitions with state guards, `If-Match`, and handler and integration tests. It depends on slice 3: submit requires at least one primary diagnosis (invariant 4 in section 3).
+4. **`claims: record submission and adjudication`** — adds the submit, decision, and void transitions with state guards, `If-Match`, and handler and integration tests. It depends on slice 3: submit requires at least one primary diagnosis (invariant 4 in section 3).
 
 If A2 is deferred, slices 1–2 ship without the diagnosis table and the submission slice does not require a diagnosis; that is a different, weaker product and must be an explicit decision, not a default.
 

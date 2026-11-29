@@ -10,6 +10,7 @@ import (
 	"io/fs"
 
 	"github.com/ivannau/hygieia-erp/contracts"
+	"github.com/ivannau/hygieia-erp/internal/kernel/clock"
 	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
 	"github.com/ivannau/hygieia-erp/internal/platform/httpapi"
 	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
@@ -29,11 +30,12 @@ type Deps struct {
 	Querier postgres.Querier
 	Shell   *httpapi.Shell
 	IDs     ids.Generator
+	Clock   clock.Clock
 }
 
 // WithHandlers returns a module that serves the claim endpoints.
 func (m *Module) WithHandlers(deps Deps) *Module {
-	service := NewService(NewRepository(), deps.Querier, deps.IDs)
+	service := NewService(NewRepository(), deps.Querier, deps.IDs, deps.Clock)
 	return &Module{routes: claimRoutes(service, deps.Shell)}
 }
 

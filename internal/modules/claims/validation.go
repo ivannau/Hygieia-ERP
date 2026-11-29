@@ -98,6 +98,46 @@ func ValidateDiagnoses(diagnoses []ClaimDiagnosis) error {
 	return errs.WithFields(ErrValidation, fields...)
 }
 
+// ValidateSubmission checks a draft claim's submission prerequisites: at least
+// one line with a positive claimed total and at least one primary diagnosis. The
+// caller loads the claim and asks the repository for the primary diagnosis
+// inside the same transaction. It is pure.
+func ValidateSubmission(claim Claim, hasPrimaryDiagnosis bool) error {
+	if len(claim.Lines) == 0 || claim.ClaimedMinor <= 0 {
+		return ErrLineRequired
+	}
+	if !hasPrimaryDiagnosis {
+		return ErrDiagnosisRequired
+	}
+	return nil
+}
+
+// ValidateDecision checks an adjudication request against the claim it decides:
+// the decision is one of the declared outcomes, accepted carries an approved
+// amount within the claimed total, and rejected carries none. It reports the
+// offending request member as a JSON pointer. It is pure: no I/O and no clock.
+func ValidateDecision(claim Claim, decision Decision, approvedMinor *int64) error {
+	switch decision {
+	case DecisionAccepted:
+		if approvedMinor == nil {
+			return errs.WithFields(ErrValidation, errs.Field{Pointer: "/approved_minor", Code: "claims.claim.approved_required"})
+		}
+		if *approvedMinor < 0 {
+			return errs.WithFields(ErrValidation, errs.Field{Pointer: "/approved_minor", Code: "claims.claim.approved_invalid"})
+		}
+		if *approvedMinor > claim.ClaimedMinor {
+			return errs.WithFields(ErrApprovedExceedsClaim, errs.Field{Pointer: "/approved_minor", Code: "claims.claim.approved_exceeds_claim"})
+		}
+	case DecisionRejected:
+		if approvedMinor != nil {
+			return errs.WithFields(ErrValidation, errs.Field{Pointer: "/approved_minor", Code: "claims.claim.approved_not_allowed"})
+		}
+	default:
+		return errs.WithFields(ErrValidation, errs.Field{Pointer: "/decision", Code: "claims.claim.decision_invalid"})
+	}
+	return nil
+}
+
 // CanTransition reports whether the lifecycle allows a move from one status to
 // another. A draft may be submitted or voided, a submitted claim may be accepted
 // or rejected, and accepted, rejected, and void are terminal.

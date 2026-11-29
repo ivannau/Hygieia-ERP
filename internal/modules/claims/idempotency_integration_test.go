@@ -13,8 +13,10 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ivannau/hygieia-erp/contracts"
+	"github.com/ivannau/hygieia-erp/internal/kernel/clock"
 	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
 	"github.com/ivannau/hygieia-erp/internal/kernel/tenancy"
 	"github.com/ivannau/hygieia-erp/internal/platform/audit"
@@ -23,6 +25,12 @@ import (
 	"github.com/ivannau/hygieia-erp/internal/platform/idempotency"
 	"github.com/ivannau/hygieia-erp/internal/platform/postgres"
 )
+
+// integrationInstant pins the lifecycle instant the end-to-end tests assert, so
+// submitted_at and decided_at prove the injected clock rather than wall time.
+func integrationInstant() time.Time {
+	return time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+}
 
 func integrationClaimMux(t *testing.T, pool *postgres.Pool) http.Handler {
 	t.Helper()
@@ -33,7 +41,7 @@ func integrationClaimMux(t *testing.T, pool *postgres.Pool) http.Handler {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	shell := httpapi.NewShell(postgres.NewTxManager(pool), idempotency.NewRepository(), keys, ids.New(), logger,
 		&audit.LogRecorder{Logger: logger})
-	service := NewService(NewRepository(), pool.Querier(), ids.New())
+	service := NewService(NewRepository(), pool.Querier(), ids.New(), clock.Fixed{T: integrationInstant()})
 	mux := http.NewServeMux()
 	for _, route := range claimRoutes(service, shell) {
 		mux.Handle(route.Method+" "+route.Pattern, route.Handler)
@@ -79,6 +87,14 @@ func claimCreateRequest(target, key, body, requestID string) *http.Request {
 	return request.WithContext(ctx)
 }
 
+// claimTransitionRequest builds a money-class lifecycle POST with If-Match.
+func claimTransitionRequest(target, body, ifMatch, key, requestID string) *http.Request {
+	request := claimScopedRequest(http.MethodPost, target, body, ifMatch, requestID)
+	request.Header.Set("Idempotency-Key", key)
+	ctx := httpapi.WithIdempotencyClass(request.Context(), contracts.IdempotencyMoney)
+	return request.WithContext(ctx)
+}
+
 func claimBodyJSON(patientID string, amountMinor int64) string {
 	return fmt.Sprintf(`{"patient_party_id":%q,"payer_code":"BPJS","payer_member_ref":"0001234567890",`+
 		`"service_start":"2026-11-01","service_end":"2026-11-03","currency":"IDR",`+
@@ -115,10 +131,15 @@ func decodeDiagnosisSetResponse(t *testing.T, recorder *httptest.ResponseRecorde
 }
 
 type claimResponse struct {
-	ID           string          `json:"id"`
-	Version      int64           `json:"version"`
-	ClaimedMinor int64           `json:"claimed_minor"`
-	Lines        []claimLineBody `json:"lines"`
+	ID            string          `json:"id"`
+	Version       int64           `json:"version"`
+	ClaimedMinor  int64           `json:"claimed_minor"`
+	ApprovedMinor *int64          `json:"approved_minor"`
+	Status        Status          `json:"status"`
+	PayerClaimRef string          `json:"payer_claim_ref"`
+	SubmittedAt   *time.Time      `json:"submitted_at"`
+	DecidedAt     *time.Time      `json:"decided_at"`
+	Lines         []claimLineBody `json:"lines"`
 }
 
 func decodeClaimResponse(t *testing.T, recorder *httptest.ResponseRecorder) claimResponse {
@@ -506,5 +527,375 @@ func TestDiagnosesThroughShell(t *testing.T) {
 	finalSet := decodeDiagnosisSetResponse(t, final)
 	if finalSet.Version != 2 || len(finalSet.Diagnoses) != 2 {
 		t.Fatalf("stale replace changed the set: %+v", finalSet)
+	}
+}
+
+// createDiagnosedClaim creates a draft claim through the shell and replaces its
+// diagnoses, leaving the claim at version 2 with one primary diagnosis.
+func createDiagnosedClaim(t *testing.T, pool *postgres.Pool, mux http.Handler, patientID string) (string, string) {
+	t.Helper()
+	created := httptest.NewRecorder()
+	mux.ServeHTTP(created, claimCreateRequest(claimRoute, "it-"+ids.New().New(), claimBodyJSON(patientID, 1250000), "req-create"))
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201: %s", created.Code, created.Body.String())
+	}
+	location := created.Header().Get("Location")
+	claimID := claimIDFromLocation(t, location)
+	t.Cleanup(func() { deleteClaimByID(t, pool, claimID) })
+
+	replaced := httptest.NewRecorder()
+	mux.ServeHTTP(replaced, claimScopedRequest(http.MethodPut, location+"/diagnoses", diagnosisReplacementBodyJSON(), `"v1"`, "req-put-diagnoses"))
+	if replaced.Code != http.StatusOK {
+		t.Fatalf("diagnosis replace status = %d, want 200: %s", replaced.Code, replaced.Body.String())
+	}
+	if got := replaced.Header().Get("ETag"); got != `"v2"` {
+		t.Fatalf("diagnosis replace etag = %q, want \"v2\"", got)
+	}
+	return location, claimID
+}
+
+// TestClaimSubmissionLifecycleThroughShell drives draft -> submitted ->
+// accepted through the real shell, service, repository, and database: submitted_at
+// and decided_at come from the injected clock, a submit replay returns the same
+// ETag and no body, and reusing the key with another body is 422.
+func TestClaimSubmissionLifecycleThroughShell(t *testing.T) {
+	pool := testPool(t)
+	mux := integrationClaimMux(t, pool)
+	location, _ := createDiagnosedClaim(t, pool, mux, "party-"+ids.New().New())
+	submitURL := location + "/submit"
+	submitBody := `{"payer_claim_ref":"BPJS-IT-SUBMIT"}`
+	submitKey := "it-" + ids.New().New()
+
+	submitted := httptest.NewRecorder()
+	mux.ServeHTTP(submitted, claimTransitionRequest(submitURL, submitBody, `"v2"`, submitKey, "req-submit"))
+	if submitted.Code != http.StatusOK {
+		t.Fatalf("submit status = %d, want 200: %s", submitted.Code, submitted.Body.String())
+	}
+	if got := submitted.Header().Get("ETag"); got != `"v3"` {
+		t.Fatalf("submit etag = %q, want \"v3\"", got)
+	}
+	if submitted.Body.Len() != 0 {
+		t.Fatalf("submit body = %q, want empty", submitted.Body.String())
+	}
+	if got := submitted.Header().Get("Idempotency-Replayed"); got != "" {
+		t.Fatalf("first submit is marked replayed: %q", got)
+	}
+
+	afterSubmit := httptest.NewRecorder()
+	mux.ServeHTTP(afterSubmit, claimScopedRequest(http.MethodGet, location, "", "", "req-get-submitted"))
+	if afterSubmit.Code != http.StatusOK {
+		t.Fatalf("get submitted status = %d, want 200: %s", afterSubmit.Code, afterSubmit.Body.String())
+	}
+	if got := afterSubmit.Header().Get("ETag"); got != `"v3"` {
+		t.Fatalf("submitted etag = %q, want \"v3\"", got)
+	}
+	submittedClaim := decodeClaimResponse(t, afterSubmit)
+	if submittedClaim.Status != StatusSubmitted || submittedClaim.Version != 3 {
+		t.Fatalf("submitted claim = %+v", submittedClaim)
+	}
+	if submittedClaim.SubmittedAt == nil || !submittedClaim.SubmittedAt.Equal(integrationInstant()) {
+		t.Fatalf("submitted_at = %v, want %v", submittedClaim.SubmittedAt, integrationInstant())
+	}
+	if submittedClaim.DecidedAt != nil || submittedClaim.ApprovedMinor != nil {
+		t.Fatalf("submitted decision fields = %v/%v", submittedClaim.DecidedAt, submittedClaim.ApprovedMinor)
+	}
+	if submittedClaim.PayerClaimRef != "BPJS-IT-SUBMIT" {
+		t.Fatalf("payer claim ref = %q, want BPJS-IT-SUBMIT", submittedClaim.PayerClaimRef)
+	}
+
+	replay := httptest.NewRecorder()
+	mux.ServeHTTP(replay, claimTransitionRequest(submitURL, submitBody, `"v2"`, submitKey, "req-submit-replay"))
+	if replay.Code != http.StatusOK {
+		t.Fatalf("replay status = %d, want 200: %s", replay.Code, replay.Body.String())
+	}
+	if got := replay.Header().Get("ETag"); got != `"v3"` {
+		t.Fatalf("replay etag = %q, want \"v3\"", got)
+	}
+	if got := replay.Header().Get("Idempotency-Replayed"); got != "true" {
+		t.Fatalf("Idempotency-Replayed = %q, want true", got)
+	}
+	if replay.Body.Len() != 0 {
+		t.Fatalf("replay body = %q, want empty", replay.Body.String())
+	}
+
+	scope := claimIntegrationScope()
+	scope.Method = http.MethodPost
+	scope.Path = submitURL
+	stored, err := idempotency.NewRepository().Find(context.Background(), pool.Querier(), scope, submitKey)
+	if err != nil {
+		t.Fatalf("find submit idempotency record: %v", err)
+	}
+	if stored == nil {
+		t.Fatal("submit idempotency record not found")
+	}
+	if len(stored.Response.Body) != 0 || stored.Response.ContentType != "" {
+		t.Fatalf("money-class submit stored a body: %+v", stored.Response)
+	}
+	if stored.Response.Status != http.StatusOK || stored.Response.ETag != `"v3"` || stored.Response.Location != "" {
+		t.Fatalf("submit stored response = %+v", stored.Response)
+	}
+
+	reused := httptest.NewRecorder()
+	mux.ServeHTTP(reused, claimTransitionRequest(submitURL, `{"payer_claim_ref":"BPJS-OTHER"}`, `"v2"`, submitKey, "req-submit-reused"))
+	if reused.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("reused key status = %d, want 422: %s", reused.Code, reused.Body.String())
+	}
+	if got := problemCode(t, reused); got != "http.idempotency_key_reused" {
+		t.Fatalf("reused key code = %q", got)
+	}
+
+	decisionKey := "it-" + ids.New().New()
+	decided := httptest.NewRecorder()
+	mux.ServeHTTP(decided, claimTransitionRequest(location+"/decision",
+		`{"decision":"accepted","approved_minor":1200000}`, `"v3"`, decisionKey, "req-decision"))
+	if decided.Code != http.StatusOK {
+		t.Fatalf("decision status = %d, want 200: %s", decided.Code, decided.Body.String())
+	}
+	if got := decided.Header().Get("ETag"); got != `"v4"` {
+		t.Fatalf("decision etag = %q, want \"v4\"", got)
+	}
+	if decided.Body.Len() != 0 {
+		t.Fatalf("decision body = %q, want empty", decided.Body.String())
+	}
+
+	afterDecision := httptest.NewRecorder()
+	mux.ServeHTTP(afterDecision, claimScopedRequest(http.MethodGet, location, "", "", "req-get-decided"))
+	if afterDecision.Code != http.StatusOK {
+		t.Fatalf("get decided status = %d, want 200: %s", afterDecision.Code, afterDecision.Body.String())
+	}
+	decidedClaim := decodeClaimResponse(t, afterDecision)
+	if decidedClaim.Status != StatusAccepted || decidedClaim.Version != 4 {
+		t.Fatalf("decided claim = %+v", decidedClaim)
+	}
+	if decidedClaim.ApprovedMinor == nil || *decidedClaim.ApprovedMinor != 1200000 {
+		t.Fatalf("approved = %v, want 1200000", decidedClaim.ApprovedMinor)
+	}
+	if decidedClaim.DecidedAt == nil || !decidedClaim.DecidedAt.Equal(integrationInstant()) {
+		t.Fatalf("decided_at = %v, want %v", decidedClaim.DecidedAt, integrationInstant())
+	}
+	if decidedClaim.SubmittedAt == nil || !decidedClaim.SubmittedAt.Equal(integrationInstant()) {
+		t.Fatalf("submitted_at changed on decision: %v", decidedClaim.SubmittedAt)
+	}
+
+	decisionReplay := httptest.NewRecorder()
+	mux.ServeHTTP(decisionReplay, claimTransitionRequest(location+"/decision",
+		`{"decision":"accepted","approved_minor":1200000}`, `"v3"`, decisionKey, "req-decision-replay"))
+	if decisionReplay.Code != http.StatusOK {
+		t.Fatalf("decision replay status = %d, want 200: %s", decisionReplay.Code, decisionReplay.Body.String())
+	}
+	if got := decisionReplay.Header().Get("ETag"); got != `"v4"` {
+		t.Fatalf("decision replay etag = %q, want \"v4\"", got)
+	}
+	if got := decisionReplay.Header().Get("Idempotency-Replayed"); got != "true" {
+		t.Fatalf("decision Idempotency-Replayed = %q, want true", got)
+	}
+
+	staleDecision := httptest.NewRecorder()
+	mux.ServeHTTP(staleDecision, claimTransitionRequest(location+"/decision",
+		`{"decision":"accepted","approved_minor":1200000}`, `"v3"`, "it-"+ids.New().New(), "req-decision-stale"))
+	if staleDecision.Code != http.StatusPreconditionFailed {
+		t.Fatalf("stale decision status = %d, want 412: %s", staleDecision.Code, staleDecision.Body.String())
+	}
+	if got := problemCode(t, staleDecision); got != "claims.claim.version_conflict" {
+		t.Fatalf("stale decision code = %q", got)
+	}
+}
+
+// TestSubmitRequiresPrerequisitesThroughShell proves the submit prerequisites
+// through the real service: a claim with no primary diagnosis and a draft with a
+// zero claimed total are 422 with the declared codes, and neither transitions.
+func TestSubmitRequiresPrerequisitesThroughShell(t *testing.T) {
+	pool := testPool(t)
+	mux := integrationClaimMux(t, pool)
+
+	t.Run("no primary diagnosis", func(t *testing.T) {
+		patientID := "party-" + ids.New().New()
+		created := httptest.NewRecorder()
+		mux.ServeHTTP(created, claimCreateRequest(claimRoute, "it-"+ids.New().New(), claimBodyJSON(patientID, 1250000), "req-create"))
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create status = %d, want 201: %s", created.Code, created.Body.String())
+		}
+		location := created.Header().Get("Location")
+		claimID := claimIDFromLocation(t, location)
+		t.Cleanup(func() { deleteClaimByID(t, pool, claimID) })
+
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, claimTransitionRequest(location+"/submit", "{}", `"v1"`, "it-"+ids.New().New(), "req-submit-no-diagnosis"))
+		if recorder.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("submit status = %d, want 422: %s", recorder.Code, recorder.Body.String())
+		}
+		if got := problemCode(t, recorder); got != "claims.claim.diagnosis_required" {
+			t.Fatalf("submit code = %q, want claims.claim.diagnosis_required", got)
+		}
+
+		after := httptest.NewRecorder()
+		mux.ServeHTTP(after, claimScopedRequest(http.MethodGet, location, "", "", "req-get-after-prerequisite"))
+		if after.Code != http.StatusOK {
+			t.Fatalf("get status = %d, want 200: %s", after.Code, after.Body.String())
+		}
+		claim := decodeClaimResponse(t, after)
+		if claim.Status != StatusDraft || claim.Version != 1 || claim.SubmittedAt != nil {
+			t.Fatalf("rejected submit changed the claim: %+v", claim)
+		}
+	})
+
+	t.Run("zero claimed total", func(t *testing.T) {
+		patientID := "party-" + ids.New().New()
+		created := httptest.NewRecorder()
+		mux.ServeHTTP(created, claimCreateRequest(claimRoute, "it-"+ids.New().New(), claimBodyJSON(patientID, 0), "req-create"))
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create status = %d, want 201: %s", created.Code, created.Body.String())
+		}
+		location := created.Header().Get("Location")
+		claimID := claimIDFromLocation(t, location)
+		t.Cleanup(func() { deleteClaimByID(t, pool, claimID) })
+
+		diagnosed := httptest.NewRecorder()
+		mux.ServeHTTP(diagnosed, claimScopedRequest(http.MethodPut, location+"/diagnoses", diagnosisReplacementBodyJSON(), `"v1"`, "req-put-diagnoses"))
+		if diagnosed.Code != http.StatusOK {
+			t.Fatalf("diagnosis replace status = %d, want 200: %s", diagnosed.Code, diagnosed.Body.String())
+		}
+
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, claimTransitionRequest(location+"/submit", "{}", `"v2"`, "it-"+ids.New().New(), "req-submit-zero-total"))
+		if recorder.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("submit status = %d, want 422: %s", recorder.Code, recorder.Body.String())
+		}
+		if got := problemCode(t, recorder); got != "claims.claim.line_required" {
+			t.Fatalf("submit code = %q, want claims.claim.line_required", got)
+		}
+
+		after := httptest.NewRecorder()
+		mux.ServeHTTP(after, claimScopedRequest(http.MethodGet, location, "", "", "req-get-after-total"))
+		if after.Code != http.StatusOK {
+			t.Fatalf("get status = %d, want 200: %s", after.Code, after.Body.String())
+		}
+		claim := decodeClaimResponse(t, after)
+		if claim.Status != StatusDraft || claim.Version != 2 || claim.SubmittedAt != nil || claim.ClaimedMinor != 0 {
+			t.Fatalf("rejected submit changed the claim: %+v", claim)
+		}
+	})
+}
+
+// TestConcurrentSubmitClaimClaimsOnce runs eight submissions with distinct keys
+// and the same current ETag: exactly one wins and the rest are stale
+// preconditions, so the claim is submitted once.
+func TestConcurrentSubmitClaimClaimsOnce(t *testing.T) {
+	pool := testPool(t)
+	mux := integrationClaimMux(t, pool)
+	location, _ := createDiagnosedClaim(t, pool, mux, "party-"+ids.New().New())
+	submitURL := location + "/submit"
+
+	const writers = 8
+	recorders := make([]*httptest.ResponseRecorder, writers)
+	var group sync.WaitGroup
+	start := make(chan struct{})
+	for position := 0; position < writers; position++ {
+		group.Add(1)
+		go func(position int) {
+			defer group.Done()
+			<-start
+			recorder := httptest.NewRecorder()
+			mux.ServeHTTP(recorder, claimTransitionRequest(submitURL, "{}", `"v2"`,
+				"it-"+ids.New().New(), fmt.Sprintf("req-submit-%d", position)))
+			recorders[position] = recorder
+		}(position)
+	}
+	close(start)
+	group.Wait()
+
+	succeeded, conflicted := 0, 0
+	for position, recorder := range recorders {
+		switch recorder.Code {
+		case http.StatusOK:
+			succeeded++
+			if got := recorder.Header().Get("ETag"); got != `"v3"` {
+				t.Fatalf("writer %d etag = %q, want \"v3\"", position, got)
+			}
+		case http.StatusPreconditionFailed:
+			conflicted++
+			if got := problemCode(t, recorder); got != "claims.claim.version_conflict" {
+				t.Fatalf("writer %d code = %q", position, got)
+			}
+		default:
+			t.Fatalf("writer %d status = %d: %s", position, recorder.Code, recorder.Body.String())
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("successful submits = %d, want 1", succeeded)
+	}
+	if conflicted != writers-1 {
+		t.Fatalf("stale submits = %d, want %d", conflicted, writers-1)
+	}
+
+	final := httptest.NewRecorder()
+	mux.ServeHTTP(final, claimScopedRequest(http.MethodGet, location, "", "", "req-get-final"))
+	if final.Code != http.StatusOK {
+		t.Fatalf("final get status = %d, want 200: %s", final.Code, final.Body.String())
+	}
+	claim := decodeClaimResponse(t, final)
+	if claim.Version != 3 || claim.Status != StatusSubmitted {
+		t.Fatalf("final claim = %+v", claim)
+	}
+}
+
+// TestVoidDraftClaimThroughShell voids a draft through the shell: 204 with a new
+// ETag and no body, a stable replay, and 412 for a stale version.
+func TestVoidDraftClaimThroughShell(t *testing.T) {
+	pool := testPool(t)
+	mux := integrationClaimMux(t, pool)
+	patientID := "party-" + ids.New().New()
+	created := httptest.NewRecorder()
+	mux.ServeHTTP(created, claimCreateRequest(claimRoute, "it-"+ids.New().New(), claimBodyJSON(patientID, 1250000), "req-create"))
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, want 201: %s", created.Code, created.Body.String())
+	}
+	location := created.Header().Get("Location")
+	claimID := claimIDFromLocation(t, location)
+	t.Cleanup(func() { deleteClaimByID(t, pool, claimID) })
+	voidURL := location + "/void"
+	voidKey := "it-" + ids.New().New()
+
+	voided := httptest.NewRecorder()
+	mux.ServeHTTP(voided, claimTransitionRequest(voidURL, "", `"v1"`, voidKey, "req-void"))
+	if voided.Code != http.StatusNoContent {
+		t.Fatalf("void status = %d, want 204: %s", voided.Code, voided.Body.String())
+	}
+	if got := voided.Header().Get("ETag"); got != `"v2"` {
+		t.Fatalf("void etag = %q, want \"v2\"", got)
+	}
+	if voided.Body.Len() != 0 {
+		t.Fatalf("void body = %q, want empty", voided.Body.String())
+	}
+
+	replay := httptest.NewRecorder()
+	mux.ServeHTTP(replay, claimTransitionRequest(voidURL, "", `"v1"`, voidKey, "req-void-replay"))
+	if replay.Code != http.StatusNoContent {
+		t.Fatalf("void replay status = %d, want 204: %s", replay.Code, replay.Body.String())
+	}
+	if got := replay.Header().Get("ETag"); got != `"v2"` {
+		t.Fatalf("void replay etag = %q, want \"v2\"", got)
+	}
+	if got := replay.Header().Get("Idempotency-Replayed"); got != "true" {
+		t.Fatalf("void Idempotency-Replayed = %q, want true", got)
+	}
+
+	stale := httptest.NewRecorder()
+	mux.ServeHTTP(stale, claimTransitionRequest(voidURL, "", `"v1"`, "it-"+ids.New().New(), "req-void-stale"))
+	if stale.Code != http.StatusPreconditionFailed {
+		t.Fatalf("stale void status = %d, want 412: %s", stale.Code, stale.Body.String())
+	}
+	if got := problemCode(t, stale); got != "claims.claim.version_conflict" {
+		t.Fatalf("stale void code = %q", got)
+	}
+
+	after := httptest.NewRecorder()
+	mux.ServeHTTP(after, claimScopedRequest(http.MethodGet, location, "", "", "req-get-void"))
+	if after.Code != http.StatusOK {
+		t.Fatalf("get void status = %d, want 200: %s", after.Code, after.Body.String())
+	}
+	claim := decodeClaimResponse(t, after)
+	if claim.Status != StatusVoid || claim.Version != 2 || claim.SubmittedAt != nil || claim.DecidedAt != nil {
+		t.Fatalf("void claim = %+v", claim)
 	}
 }

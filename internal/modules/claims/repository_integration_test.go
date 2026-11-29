@@ -851,6 +851,510 @@ func TestClaimConcurrentUpdatesApplyOnce(t *testing.T) {
 	}
 }
 
+// claimGuard is the claim identity and version that guards one lifecycle
+// transition.
+func claimGuard(claim *Claim, version int64) *Claim {
+	return &Claim{
+		ID:         claim.ID,
+		Version:    version,
+		CompanyID:  claim.CompanyID,
+		FacilityID: claim.FacilityID,
+	}
+}
+
+// TestClaimSubmitTransition drives draft -> submitted: the guarded update bumps
+// the version, stamps the supplied instant, records the payer reference, and
+// refuses a stale version or a wrong status at the current version.
+func TestClaimSubmitTransition(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("submit")
+	t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+
+	claim := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	submittedAt := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	version, err := repository.Submit(ctx, pool.Querier(), claimGuard(claim, 1), " BPJS-REF-1 ", submittedAt)
+	if err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+	if version != 2 {
+		t.Fatalf("version = %d, want 2", version)
+	}
+	loaded, err := repository.Get(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if loaded.Version != 2 || loaded.Status != StatusSubmitted {
+		t.Fatalf("submitted claim = %+v", loaded)
+	}
+	if loaded.SubmittedAt == nil || !loaded.SubmittedAt.Equal(submittedAt) {
+		t.Fatalf("submitted_at = %v, want %v", loaded.SubmittedAt, submittedAt)
+	}
+	if loaded.DecidedAt != nil || loaded.ApprovedMinor != nil {
+		t.Fatalf("submitted decision fields = %v/%v", loaded.DecidedAt, loaded.ApprovedMinor)
+	}
+	if loaded.PayerClaimRef != " BPJS-REF-1 " {
+		t.Fatalf("payer claim ref = %q, want the stored value the caller supplied", loaded.PayerClaimRef)
+	}
+
+	if _, err := repository.Submit(ctx, pool.Querier(), claimGuard(claim, 1), "BPJS-REF-2", submittedAt); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("stale submit err = %v, want ErrVersionConflict", err)
+	}
+	if _, err := repository.Submit(ctx, pool.Querier(), claimGuard(claim, 2), "BPJS-REF-2", submittedAt); !errors.Is(err, ErrStatusConflict) {
+		t.Fatalf("current non-draft submit err = %v, want ErrStatusConflict", err)
+	}
+}
+
+// TestClaimDecisionTransition drives submitted -> accepted and submitted ->
+// rejected: the guarded update stamps the decision instant, sets the approved
+// amount only for accepted, and refuses a stale version or a wrong status.
+func TestClaimDecisionTransition(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("decision")
+	t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+
+	submittedAt := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	decidedAt := submittedAt.Add(48 * time.Hour)
+	newSubmittedClaim := func() *Claim {
+		t.Helper()
+		claim := newClaimFixture(companyID, facilityID)
+		if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		if _, err := repository.Submit(ctx, pool.Querier(), claimGuard(claim, 1), "", submittedAt); err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+		return claim
+	}
+
+	t.Run("accepted", func(t *testing.T) {
+		claim := newSubmittedClaim()
+		approved := int64(1200000)
+		version, err := repository.Decide(ctx, pool.Querier(), claimGuard(claim, 2), StatusAccepted, &approved, "BPJS-DECIDED", decidedAt)
+		if err != nil {
+			t.Fatalf("decide: %v", err)
+		}
+		if version != 3 {
+			t.Fatalf("version = %d, want 3", version)
+		}
+		loaded, err := repository.Get(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		if loaded.Status != StatusAccepted || loaded.ApprovedMinor == nil || *loaded.ApprovedMinor != approved {
+			t.Fatalf("accepted claim = %+v", loaded)
+		}
+		if loaded.DecidedAt == nil || !loaded.DecidedAt.Equal(decidedAt) {
+			t.Fatalf("decided_at = %v, want %v", loaded.DecidedAt, decidedAt)
+		}
+		if loaded.SubmittedAt == nil || !loaded.SubmittedAt.Equal(submittedAt) {
+			t.Fatalf("submitted_at = %v, want %v", loaded.SubmittedAt, submittedAt)
+		}
+		if loaded.PayerClaimRef != "BPJS-DECIDED" {
+			t.Fatalf("payer claim ref = %q, want BPJS-DECIDED", loaded.PayerClaimRef)
+		}
+
+		if _, err := repository.Decide(ctx, pool.Querier(), claimGuard(claim, 2), StatusRejected, nil, "", decidedAt); !errors.Is(err, ErrVersionConflict) {
+			t.Fatalf("stale decide err = %v, want ErrVersionConflict", err)
+		}
+		if _, err := repository.Decide(ctx, pool.Querier(), claimGuard(claim, 3), StatusRejected, nil, "", decidedAt); !errors.Is(err, ErrStatusConflict) {
+			t.Fatalf("terminal decide err = %v, want ErrStatusConflict", err)
+		}
+	})
+
+	t.Run("rejected", func(t *testing.T) {
+		claim := newSubmittedClaim()
+		version, err := repository.Decide(ctx, pool.Querier(), claimGuard(claim, 2), StatusRejected, nil, "", decidedAt)
+		if err != nil {
+			t.Fatalf("decide: %v", err)
+		}
+		if version != 3 {
+			t.Fatalf("version = %d, want 3", version)
+		}
+		loaded, err := repository.Get(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		if loaded.Status != StatusRejected || loaded.ApprovedMinor != nil {
+			t.Fatalf("rejected claim = %+v", loaded)
+		}
+		if loaded.DecidedAt == nil || !loaded.DecidedAt.Equal(decidedAt) {
+			t.Fatalf("decided_at = %v, want %v", loaded.DecidedAt, decidedAt)
+		}
+	})
+
+	t.Run("keeps the submitted payer reference", func(t *testing.T) {
+		claim := newClaimFixture(companyID, facilityID)
+		if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		if _, err := repository.Submit(ctx, pool.Querier(), claimGuard(claim, 1), "BPJS-SUBMIT-REF", submittedAt); err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+		approved := int64(1000)
+		if _, err := repository.Decide(ctx, pool.Querier(), claimGuard(claim, 2), StatusAccepted, &approved, "", decidedAt); err != nil {
+			t.Fatalf("decide: %v", err)
+		}
+		loaded, err := repository.Get(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		if loaded.PayerClaimRef != "BPJS-SUBMIT-REF" {
+			t.Fatalf("payer claim ref = %q, want BPJS-SUBMIT-REF", loaded.PayerClaimRef)
+		}
+	})
+}
+
+// TestClaimDecisionRejectsInvalidApprovedAmount lets the database check decide
+// the approved bounds, so a caller that bypasses the service cannot store an
+// approved amount above the claimed total or an amount on a rejected claim.
+func TestClaimDecisionRejectsInvalidApprovedAmount(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("decision-bounds")
+	t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+
+	submittedAt := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	decidedAt := submittedAt.Add(time.Hour)
+	newSubmittedClaim := func() *Claim {
+		t.Helper()
+		claim := newClaimFixture(companyID, facilityID)
+		if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		if _, err := repository.Submit(ctx, pool.Querier(), claimGuard(claim, 1), "", submittedAt); err != nil {
+			t.Fatalf("submit: %v", err)
+		}
+		return claim
+	}
+
+	t.Run("accepted above claimed", func(t *testing.T) {
+		claim := newSubmittedClaim()
+		approved := claim.ClaimedMinor + 1
+		if _, err := repository.Decide(ctx, pool.Querier(), claimGuard(claim, 2), StatusAccepted, &approved, "", decidedAt); !errors.Is(err, ErrValidation) {
+			t.Fatalf("err = %v, want ErrValidation", err)
+		}
+	})
+	t.Run("accepted without approved", func(t *testing.T) {
+		claim := newSubmittedClaim()
+		if _, err := repository.Decide(ctx, pool.Querier(), claimGuard(claim, 2), StatusAccepted, nil, "", decidedAt); !errors.Is(err, ErrValidation) {
+			t.Fatalf("err = %v, want ErrValidation", err)
+		}
+	})
+	t.Run("rejected with approved", func(t *testing.T) {
+		claim := newSubmittedClaim()
+		approved := int64(1)
+		if _, err := repository.Decide(ctx, pool.Querier(), claimGuard(claim, 2), StatusRejected, &approved, "", decidedAt); !errors.Is(err, ErrValidation) {
+			t.Fatalf("err = %v, want ErrValidation", err)
+		}
+	})
+}
+
+// TestClaimVoidTransition drives draft -> void: the guarded update bumps the
+// version and writes no submission or decision timestamp.
+func TestClaimVoidTransition(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("void")
+	t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+
+	claim := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	version, err := repository.Void(ctx, pool.Querier(), claimGuard(claim, 1))
+	if err != nil {
+		t.Fatalf("void: %v", err)
+	}
+	if version != 2 {
+		t.Fatalf("version = %d, want 2", version)
+	}
+	loaded, err := repository.Get(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if loaded.Status != StatusVoid || loaded.SubmittedAt != nil || loaded.DecidedAt != nil || loaded.ApprovedMinor != nil {
+		t.Fatalf("void claim = %+v", loaded)
+	}
+	if _, err := repository.Void(ctx, pool.Querier(), claimGuard(claim, 1)); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("stale void err = %v, want ErrVersionConflict", err)
+	}
+	if _, err := repository.Void(ctx, pool.Querier(), claimGuard(claim, 2)); !errors.Is(err, ErrStatusConflict) {
+		t.Fatalf("current terminal void err = %v, want ErrStatusConflict", err)
+	}
+}
+
+// TestClaimTransitionCrossTenantIsolation proves a transition guarded with
+// another tenant's scope matches no row and reports the claim as absent.
+func TestClaimTransitionCrossTenantIsolation(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("transition-tenant-a")
+	otherCompanyID, otherFacilityID := uniqueScope("transition-tenant-b")
+	t.Cleanup(func() {
+		deleteClaimsForScope(t, pool, companyID, facilityID)
+		deleteClaimsForScope(t, pool, otherCompanyID, otherFacilityID)
+	})
+
+	claim := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	foreign := &Claim{ID: claim.ID, Version: 1, CompanyID: otherCompanyID, FacilityID: otherFacilityID}
+	submittedAt := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	if _, err := repository.Submit(ctx, pool.Querier(), foreign, "", submittedAt); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-tenant submit err = %v, want ErrNotFound", err)
+	}
+	if _, err := repository.Void(ctx, pool.Querier(), foreign); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-tenant void err = %v, want ErrNotFound", err)
+	}
+	if _, err := repository.Decide(ctx, pool.Querier(), foreign, StatusRejected, nil, "", submittedAt); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("cross-tenant decide err = %v, want ErrNotFound", err)
+	}
+	own, err := repository.Get(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("own get: %v", err)
+	}
+	if own.Version != 1 || own.Status != StatusDraft {
+		t.Fatalf("cross-tenant transitions changed the claim: %+v", own)
+	}
+}
+
+// TestClaimPayerReferenceConflict submits and decides claims whose payer
+// reference collides with an existing claim for the same company and payer. The
+// unique index is the only unique constraint a transition can hit, so the
+// repository reports the declared payer-reference conflict, never storage.*.
+func TestClaimPayerReferenceConflict(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("payer-ref")
+	t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+
+	submittedAt := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	decidedAt := submittedAt.Add(time.Hour)
+	first := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), first); err != nil {
+		t.Fatalf("create first: %v", err)
+	}
+	if _, err := repository.Submit(ctx, pool.Querier(), claimGuard(first, 1), "BPJS-COLLISION", submittedAt); err != nil {
+		t.Fatalf("submit first: %v", err)
+	}
+
+	second := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), second); err != nil {
+		t.Fatalf("create second: %v", err)
+	}
+	_, err := repository.Submit(ctx, pool.Querier(), claimGuard(second, 1), "BPJS-COLLISION", submittedAt)
+	if !errors.Is(err, ErrPayerReferenceConflict) {
+		t.Fatalf("colliding submit err = %v, want ErrPayerReferenceConflict", err)
+	}
+	var classified *errs.Error
+	if !errors.As(err, &classified) || classified.Code != "claims.claim.payer_reference_conflict" {
+		t.Fatalf("colliding submit code = %v, want claims.claim.payer_reference_conflict", classified)
+	}
+	unchanged, err := repository.Get(ctx, pool.Querier(), companyID, facilityID, second.ID)
+	if err != nil {
+		t.Fatalf("get second: %v", err)
+	}
+	if unchanged.Status != StatusDraft || unchanged.Version != 1 {
+		t.Fatalf("colliding submit changed the claim: %+v", unchanged)
+	}
+
+	third := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), third); err != nil {
+		t.Fatalf("create third: %v", err)
+	}
+	if _, err := repository.Submit(ctx, pool.Querier(), claimGuard(third, 1), "", submittedAt); err != nil {
+		t.Fatalf("submit third: %v", err)
+	}
+	approved := int64(1000)
+	_, err = repository.Decide(ctx, pool.Querier(), claimGuard(third, 2), StatusAccepted, &approved, "BPJS-COLLISION", decidedAt)
+	if !errors.Is(err, ErrPayerReferenceConflict) {
+		t.Fatalf("colliding decide err = %v, want ErrPayerReferenceConflict", err)
+	}
+}
+
+// TestClaimConcurrentDecisionsApplyOnce runs eight decisions against one
+// submitted claim at the same current version: exactly one wins, the rest are
+// stale preconditions, and the claim ends accepted at one version.
+func TestClaimConcurrentDecisionsApplyOnce(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("decision-concurrent")
+	t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+
+	claim := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	submittedAt := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	decidedAt := submittedAt.Add(time.Hour)
+	if _, err := repository.Submit(ctx, pool.Querier(), claimGuard(claim, 1), "", submittedAt); err != nil {
+		t.Fatalf("submit: %v", err)
+	}
+
+	const writers = 8
+	approved := claim.ClaimedMinor
+	results := make([]error, writers)
+	var group sync.WaitGroup
+	for position := 0; position < writers; position++ {
+		group.Add(1)
+		go func(position int) {
+			defer group.Done()
+			_, results[position] = repository.Decide(ctx, pool.Querier(), claimGuard(claim, 2),
+				StatusAccepted, &approved, fmt.Sprintf("BPJS-CONCURRENT-%d", position), decidedAt)
+		}(position)
+	}
+	group.Wait()
+
+	succeeded, conflicted := 0, 0
+	for position, err := range results {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrVersionConflict):
+			conflicted++
+		default:
+			t.Fatalf("writer %d error = %v", position, err)
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("successful decisions = %d, want 1", succeeded)
+	}
+	if conflicted != writers-1 {
+		t.Fatalf("stale decisions = %d, want %d", conflicted, writers-1)
+	}
+
+	final, err := repository.Get(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if final.Status != StatusAccepted || final.Version != 3 || final.ApprovedMinor == nil || *final.ApprovedMinor != approved {
+		t.Fatalf("final claim = %+v", final)
+	}
+}
+
+// TestClaimConcurrentVoidsApplyOnce runs eight voids against one draft claim at
+// the same current version: exactly one wins, the rest are stale preconditions,
+// and the claim ends void at one version.
+func TestClaimConcurrentVoidsApplyOnce(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("void-concurrent")
+	t.Cleanup(func() { deleteClaimsForScope(t, pool, companyID, facilityID) })
+
+	claim := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+
+	const writers = 8
+	results := make([]error, writers)
+	var group sync.WaitGroup
+	for position := 0; position < writers; position++ {
+		group.Add(1)
+		go func(position int) {
+			defer group.Done()
+			_, results[position] = repository.Void(ctx, pool.Querier(), claimGuard(claim, 1))
+		}(position)
+	}
+	group.Wait()
+
+	succeeded, conflicted := 0, 0
+	for position, err := range results {
+		switch {
+		case err == nil:
+			succeeded++
+		case errors.Is(err, ErrVersionConflict):
+			conflicted++
+		default:
+			t.Fatalf("writer %d error = %v", position, err)
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("successful voids = %d, want 1", succeeded)
+	}
+	if conflicted != writers-1 {
+		t.Fatalf("stale voids = %d, want %d", conflicted, writers-1)
+	}
+
+	final, err := repository.Get(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if final.Status != StatusVoid || final.Version != 2 {
+		t.Fatalf("final claim = %+v", final)
+	}
+}
+
+// TestHasPrimaryDiagnosis proves the submit prerequisite read sees the primary
+// flag alone, not just the presence of a diagnosis row, and that another
+// tenant's diagnosis rows cannot satisfy it.
+func TestHasPrimaryDiagnosis(t *testing.T) {
+	pool := testPool(t)
+	repository := NewRepository()
+	ctx := context.Background()
+	companyID, facilityID := uniqueScope("primary")
+	otherCompanyID, otherFacilityID := uniqueScope("primary-other")
+	t.Cleanup(func() {
+		deleteClaimsForScope(t, pool, companyID, facilityID)
+		deleteClaimsForScope(t, pool, otherCompanyID, otherFacilityID)
+	})
+
+	claim := newClaimFixture(companyID, facilityID)
+	if err := repository.Create(ctx, pool.Querier(), claim); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	has, err := repository.HasPrimaryDiagnosis(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("has primary: %v", err)
+	}
+	if has {
+		t.Fatal("a claim without diagnoses reports a primary diagnosis")
+	}
+
+	if _, err := repository.ReplaceDiagnoses(ctx, pool.Querier(), diagnosisGuard(claim, 1), newDiagnosisSet(true, "A09")); err != nil {
+		t.Fatalf("replace with primary: %v", err)
+	}
+	has, err = repository.HasPrimaryDiagnosis(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("has primary: %v", err)
+	}
+	if !has {
+		t.Fatal("a claim with a primary diagnosis reports none")
+	}
+	has, err = repository.HasPrimaryDiagnosis(ctx, pool.Querier(), otherCompanyID, otherFacilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("cross-tenant has primary: %v", err)
+	}
+	if has {
+		t.Fatal("another tenant's diagnosis row satisfied the primary check")
+	}
+
+	if _, err := repository.ReplaceDiagnoses(ctx, pool.Querier(), diagnosisGuard(claim, 2), newDiagnosisSet(false, "A09", "E86")); err != nil {
+		t.Fatalf("replace without primary: %v", err)
+	}
+	has, err = repository.HasPrimaryDiagnosis(ctx, pool.Querier(), companyID, facilityID, claim.ID)
+	if err != nil {
+		t.Fatalf("has primary: %v", err)
+	}
+	if has {
+		t.Fatal("a claim whose diagnoses are all secondary reports a primary diagnosis")
+	}
+}
+
 // markClaimSubmitted moves a claim out of draft without bumping its version, so
 // the update status guard can be exercised on a current version.
 func markClaimSubmitted(t *testing.T, pool *postgres.Pool, id string) {

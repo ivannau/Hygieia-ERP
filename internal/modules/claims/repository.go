@@ -184,6 +184,102 @@ func (r *Repository) List(ctx context.Context, q postgres.Querier, companyID, fa
 	return claims, nil
 }
 
+// HasPrimaryDiagnosis reports whether a claim has at least one primary coded
+// diagnosis. Submission requires one; the join on the claim repeats the tenant
+// predicate so a diagnosis row from another scope cannot satisfy the check.
+func (r *Repository) HasPrimaryDiagnosis(ctx context.Context, q postgres.Querier, companyID, facilityID, claimID string) (bool, error) {
+	var exists bool
+	err := q.QueryRow(ctx, `
+		select exists (
+			select 1
+			  from claims.claim_diagnosis d
+			  join claims.claim c on c.id = d.claim_id
+			 where d.claim_id = $1 and c.company_id = $2 and c.facility_id = $3
+			   and d.primary_diagnosis)`, claimID, companyID, facilityID).Scan(&exists)
+	if err != nil {
+		return false, postgres.MapError(err)
+	}
+	return exists, nil
+}
+
+// Submit moves a draft claim to submitted when the caller's version is current
+// and the claim is still a draft, stamping the submission instant the caller
+// supplies and recording the payer reference when one was given. A zero-row
+// update distinguishes an absent claim, a stale version, and a wrong status.
+func (r *Repository) Submit(ctx context.Context, q postgres.Querier, claim *Claim, payerRef string, submittedAt time.Time) (int64, error) {
+	var version int64
+	err := q.QueryRow(ctx, `
+		update claims.claim
+		   set status = 'submitted',
+		       submitted_at = $5,
+		       payer_claim_ref = nullif($6, ''),
+		       version = version + 1,
+		       updated_at = now()
+		 where id = $1 and company_id = $2 and facility_id = $3 and version = $4 and status = 'draft'
+		returning version`,
+		claim.ID, claim.CompanyID, claim.FacilityID, claim.Version, submittedAt.UTC(), payerRef,
+	).Scan(&version)
+	if postgres.IsNoRows(err) {
+		return 0, r.explainUpdateConflict(ctx, q, claim, StatusDraft)
+	}
+	if err != nil {
+		return 0, mapTransitionWriteError(err)
+	}
+	return version, nil
+}
+
+// Decide records the payer's adjudication when the caller's version is current
+// and the claim is still submitted, stamping the decision instant the caller
+// supplies and keeping an earlier payer reference when the decision supplies
+// none. A zero-row update distinguishes an absent claim, a stale version, and a
+// wrong status.
+func (r *Repository) Decide(ctx context.Context, q postgres.Querier, claim *Claim, status Status, approvedMinor *int64, payerRef string, decidedAt time.Time) (int64, error) {
+	var version int64
+	err := q.QueryRow(ctx, `
+		update claims.claim
+		   set status = $5,
+		       approved_minor = $6,
+		       decided_at = $7,
+		       payer_claim_ref = coalesce(nullif($8, ''), payer_claim_ref),
+		       version = version + 1,
+		       updated_at = now()
+		 where id = $1 and company_id = $2 and facility_id = $3 and version = $4 and status = 'submitted'
+		returning version`,
+		claim.ID, claim.CompanyID, claim.FacilityID, claim.Version, string(status), approvedMinor,
+		decidedAt.UTC(), payerRef,
+	).Scan(&version)
+	if postgres.IsNoRows(err) {
+		return 0, r.explainUpdateConflict(ctx, q, claim, StatusSubmitted)
+	}
+	if err != nil {
+		return 0, mapTransitionWriteError(err)
+	}
+	return version, nil
+}
+
+// Void voids a draft claim when the caller's version is current and the claim
+// is still a draft. It writes no submission or decision instant. A zero-row
+// update distinguishes an absent claim, a stale version, and a wrong status.
+func (r *Repository) Void(ctx context.Context, q postgres.Querier, claim *Claim) (int64, error) {
+	var version int64
+	err := q.QueryRow(ctx, `
+		update claims.claim
+		   set status = 'void',
+		       version = version + 1,
+		       updated_at = now()
+		 where id = $1 and company_id = $2 and facility_id = $3 and version = $4 and status = 'draft'
+		returning version`,
+		claim.ID, claim.CompanyID, claim.FacilityID, claim.Version,
+	).Scan(&version)
+	if postgres.IsNoRows(err) {
+		return 0, r.explainUpdateConflict(ctx, q, claim, StatusDraft)
+	}
+	if err != nil {
+		return 0, mapWriteError(err)
+	}
+	return version, nil
+}
+
 // Update replaces a draft claim header and its lines when the caller's version
 // is current. A zero-row update distinguishes an absent claim, a stale version,
 // and a status that no longer allows editing.
@@ -206,7 +302,7 @@ func (r *Repository) Update(ctx context.Context, q postgres.Querier, claim *Clai
 		claim.CompanyID, claim.FacilityID, claim.Version,
 	).Scan(&claim.Version, &claim.CreatedAt, &claim.UpdatedAt)
 	if postgres.IsNoRows(err) {
-		return r.explainUpdateConflict(ctx, q, claim)
+		return r.explainUpdateConflict(ctx, q, claim, StatusDraft)
 	}
 	if err != nil {
 		return mapWriteError(err)
@@ -234,7 +330,7 @@ func (r *Repository) ReplaceDiagnoses(ctx context.Context, q postgres.Querier, c
 		claim.ID, claim.CompanyID, claim.FacilityID, claim.Version,
 	).Scan(&version)
 	if postgres.IsNoRows(err) {
-		return 0, r.explainUpdateConflict(ctx, q, claim)
+		return 0, r.explainUpdateConflict(ctx, q, claim, StatusDraft)
 	}
 	if err != nil {
 		return 0, mapWriteError(err)
@@ -343,11 +439,23 @@ func mapWriteError(err error) error {
 	}
 }
 
+// mapTransitionWriteError keeps a lifecycle transition failure inside the
+// declared error set. The only unique constraint a transition can collide with
+// is the payer-reference index, so a unique violation is reported as a payer
+// reference conflict; every other failure follows the shared write mapping,
+// including retryable serialization failures and deadlocks.
+func mapTransitionWriteError(err error) error {
+	if postgres.IsUniqueViolation(err) {
+		return ErrPayerReferenceConflict
+	}
+	return mapWriteError(err)
+}
+
 // explainUpdateConflict reads the row the update guard did not match. A stored
 // version that differs from the caller's is a stale precondition (412) even
 // when the status also forbids the mutation; 409 is for a current version whose
-// status forbids it.
-func (r *Repository) explainUpdateConflict(ctx context.Context, q postgres.Querier, claim *Claim) error {
+// status forbids it. allowed is the status the guarded update required.
+func (r *Repository) explainUpdateConflict(ctx context.Context, q postgres.Querier, claim *Claim, allowed Status) error {
 	var version int64
 	var status Status
 	err := q.QueryRow(ctx, `
@@ -365,7 +473,7 @@ func (r *Repository) explainUpdateConflict(ctx context.Context, q postgres.Queri
 	if version != claim.Version {
 		return ErrVersionConflict
 	}
-	if status != StatusDraft {
+	if status != allowed {
 		return ErrStatusConflict
 	}
 	// The guarded update matched no row but the stored row still looks current:

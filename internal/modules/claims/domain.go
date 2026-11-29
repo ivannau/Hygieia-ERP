@@ -34,6 +34,34 @@ func (s Status) Valid() bool {
 	}
 }
 
+// Decision is the payer's adjudication of a submitted claim.
+type Decision string
+
+// The declared adjudication outcomes. Accepted carries an approved amount and
+// rejected carries none; both are terminal.
+const (
+	// DecisionAccepted is the payer approving the claim.
+	DecisionAccepted Decision = "accepted"
+	// DecisionRejected is the payer refusing the claim.
+	DecisionRejected Decision = "rejected"
+)
+
+// Valid reports whether the decision is one of the declared outcomes.
+func (d Decision) Valid() bool {
+	return d == DecisionAccepted || d == DecisionRejected
+}
+
+// Status returns the terminal claim status the decision records.
+func (d Decision) Status() Status {
+	if d == DecisionAccepted {
+		return StatusAccepted
+	}
+	if d == DecisionRejected {
+		return StatusRejected
+	}
+	return ""
+}
+
 // Claim is one aggregate: a header, its lines, and its coded diagnoses. Every
 // write loads and mutates it inside one transaction owned by the HTTP shell; the
 // module never opens a transaction.

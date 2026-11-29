@@ -100,8 +100,9 @@ Planned, not created yet: `ap`, `treasury`, `procurement`, `asset`,
 alone; `unified` runs both with exactly one authoritative owner per capability.
 [docs/topology.md](docs/topology.md) is the normative plan for the profiles, the
 ownership matrix, the FHIR surface rule, and the transition to `unified`; claims
-ownership there is authoritative for draft claims and coded diagnoses, while
-submission and adjudication remain `[planned]`.
+ownership there is authoritative for draft claims, coded diagnoses, submission,
+adjudication, and void, while payment posting, a payer connector, and named-role
+enforcement remain `[planned]`.
 
 ## Quickstart
 
@@ -133,9 +134,9 @@ The module graph, HTTP shell with the permission gate, migration planner, and
 money/temporal primitives are in place. A PostgreSQL adapter (pool, transaction
 manager, error mapping, retry of serialization failures) backs the `org` and
 `party` repositories, whose endpoints persist with optimistic concurrency and
-`ETag`/`If-Match`. The `claims` module serves draft claims, coded lines, and
-permission-gated diagnosis codes; claim submission and adjudication remain
-planned.
+`ETag`/`If-Match`. The `claims` module serves draft claims, coded lines,
+permission-gated diagnosis codes, submission, and adjudication; payment posting
+and a payer connector remain planned.
 
 `/api/v1` answers failures with RFC 9457 `application/problem+json` and success
 with the resource itself; collections are `{items, next_cursor}` with keyset
@@ -158,8 +159,9 @@ prints the plan without a database.
   deployment ships a reference provider.
 - **Frontend** — server-rendered Go with vendored HTMX by default; React only for
   workspaces that need rich client state.
-- **Claim diagnoses** — stored as system plus code only, behind a named role; the
-  policy sign-off is still required.
+- **Claim diagnoses** — stored as system plus code only, gated by
+  `claims.diagnosis.read` and `claims.diagnosis.write`; mapping those permission
+  keys to a named role is still required.
 
 ## Open decisions
 

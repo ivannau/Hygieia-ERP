@@ -54,11 +54,10 @@ authority, and startup must refuse a set with zero or two owners. `[planned]`
 ## Ownership matrix
 
 The matrix is the target ownership design: `authoritative` names the designated
-writer and becomes true when that module has a write path, so no capability is
-authoritative today. Capabilities backed by code name the package; unbuilt ones are
-`[planned]`. `audit` is a platform capability, not a module schema; its only
-recorder logs, so persistence is `[planned]`. Practitioner identity is the
-platform's; employment is workforce.
+writer and is implemented today when that module has a write path. Capabilities
+backed by code name the package; unbuilt ones are `[planned]`. `audit` is a
+platform capability, not a module schema; its only recorder logs, so persistence
+is `[planned]`. Practitioner identity is the platform's; employment is workforce.
 
 | Capability | `office` | `clinical` | `unified` | Authority in `unified` |
 | --- | --- | --- | --- | --- |
@@ -106,13 +105,13 @@ FHIR extension. `[planned]`
 truth.
 
 **Claim data class.** ERP stores claim-required coded diagnoses as billing data:
-system plus code only, never narrative, results, notes, or attachments. Draft
-claim headers and lines are served today; diagnosis reads and writes are gated by
-`claims.diagnosis.read` and `claims.diagnosis.write`. Mapping those permission
-keys to a named role is still a deployment policy task: `policy.AllowAll` grants
-every permission today, so diagnosis access is not role-enforced yet.
-Minimum-necessary and break-glass are `[planned]`. Submission and adjudication
-remain `[planned]`.
+system plus code only, never narrative, results, notes, or attachments. Claim
+headers and lines, submission, adjudication, and void are served today; diagnosis
+reads and writes are gated by `claims.diagnosis.read` and
+`claims.diagnosis.write`. Mapping those permission keys to a named role is still a
+deployment policy task: `policy.AllowAll` grants every permission today, so
+diagnosis access is not role-enforced yet. Minimum-necessary and break-glass are
+`[planned]`. A payer connector and FHIR `Claim`/`ClaimResponse` are `[planned]`.
 
 **Idempotency records.** `platform.idempotency` stores, per POST, the class, a
 frozen scope digest, the client-chosen key, the tenant pair, a keyed HMAC
@@ -227,8 +226,9 @@ unmatched record is attached to a guessed patient. `[planned]`
 The default is one deployment per institution. A group deployment may cover several
 companies and facilities. Every operational row carries the scope it belongs to;
 the scope is required and fails closed with `tenant.scope_missing`, and
-`contracts.Event` carries the same pair. No handler or repository calls
-`tenancy.Require` yet, so scope enforcement is `[planned]`.
+`contracts.Event` carries the same pair. The `party` and `claims` handlers call
+`tenancy.Require`, and their repositories filter every read and write by the
+scope. Extending that enforcement to the other modules is `[planned]`.
 
 The tenant is the institution and the tenant boundary is a database. One
 institution, or one group, owns one database; companies and facilities are scopes

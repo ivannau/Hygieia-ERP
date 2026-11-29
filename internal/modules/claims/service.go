@@ -5,8 +5,10 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ivannau/hygieia-erp/contracts"
+	"github.com/ivannau/hygieia-erp/internal/kernel/clock"
 	"github.com/ivannau/hygieia-erp/internal/kernel/errs"
 	"github.com/ivannau/hygieia-erp/internal/kernel/ids"
 	"github.com/ivannau/hygieia-erp/internal/kit/temporal"
@@ -49,11 +51,16 @@ type Service struct {
 	repository *Repository
 	querier    postgres.Querier
 	generator  ids.Generator
+	clock      clock.Clock
 }
 
-// NewService wires the service.
-func NewService(repository *Repository, querier postgres.Querier, generator ids.Generator) *Service {
-	return &Service{repository: repository, querier: querier, generator: generator}
+// NewService wires the service. A nil clock falls back to the system clock so a
+// caller that only reads or maintains drafts need not supply one.
+func NewService(repository *Repository, querier postgres.Querier, generator ids.Generator, wall clock.Clock) *Service {
+	if wall == nil {
+		wall = clock.System{}
+	}
+	return &Service{repository: repository, querier: querier, generator: generator, clock: wall}
 }
 
 // Create validates and inserts a draft claim and its lines in the scope. The
@@ -131,6 +138,72 @@ func (s *Service) Update(ctx context.Context, q postgres.Querier, scope contract
 	}
 	return claim, nil
 }
+
+// Submit moves a draft claim to submitted when version is still current and the
+// submit prerequisites hold: the claim is a draft, it has a line with a positive
+// claimed total, and it has a primary diagnosis. submitted_at comes from the
+// injected clock.
+func (s *Service) Submit(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64, payerRef string) (int64, error) {
+	claim, err := s.repository.Get(ctx, q, scope.CompanyID, scope.FacilityID, id)
+	if err != nil {
+		return 0, err
+	}
+	if claim.Version != version {
+		return 0, ErrVersionConflict
+	}
+	if !CanTransition(claim.Status, StatusSubmitted) {
+		return 0, ErrStatusConflict
+	}
+	hasPrimaryDiagnosis, err := s.repository.HasPrimaryDiagnosis(ctx, q, scope.CompanyID, scope.FacilityID, id)
+	if err != nil {
+		return 0, err
+	}
+	if err := ValidateSubmission(*claim, hasPrimaryDiagnosis); err != nil {
+		return 0, err
+	}
+	return s.repository.Submit(ctx, q, claim, strings.TrimSpace(payerRef), s.transitionTime())
+}
+
+// Decide records the payer's adjudication of a submitted claim when version is
+// still current. The decision must be accepted with an approved amount within
+// the claimed total or rejected with no approved amount. decided_at comes from
+// the injected clock.
+func (s *Service) Decide(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64, decision Decision, approvedMinor *int64, payerRef string) (int64, error) {
+	claim, err := s.repository.Get(ctx, q, scope.CompanyID, scope.FacilityID, id)
+	if err != nil {
+		return 0, err
+	}
+	if claim.Version != version {
+		return 0, ErrVersionConflict
+	}
+	if err := ValidateDecision(*claim, decision, approvedMinor); err != nil {
+		return 0, err
+	}
+	if !CanTransition(claim.Status, decision.Status()) {
+		return 0, ErrStatusConflict
+	}
+	return s.repository.Decide(ctx, q, claim, decision.Status(), approvedMinor, strings.TrimSpace(payerRef), s.transitionTime())
+}
+
+// Void voids a draft claim when version is still current. It writes no
+// submission or decision timestamp.
+func (s *Service) Void(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64) (int64, error) {
+	claim, err := s.repository.Get(ctx, q, scope.CompanyID, scope.FacilityID, id)
+	if err != nil {
+		return 0, err
+	}
+	if claim.Version != version {
+		return 0, ErrVersionConflict
+	}
+	if !CanTransition(claim.Status, StatusVoid) {
+		return 0, ErrStatusConflict
+	}
+	return s.repository.Void(ctx, q, claim)
+}
+
+// transitionTime reads the injected clock for a lifecycle timestamp in UTC.
+// updated_at stays database time.
+func (s *Service) transitionTime() time.Time { return s.clock.Now().UTC() }
 
 // GetDiagnoses loads one claim's coded diagnoses and claim version inside the
 // scope.

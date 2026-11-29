@@ -1,6 +1,7 @@
 package claims
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -21,6 +22,9 @@ type claimAPI interface {
 	Get(ctx context.Context, scope contracts.TenantScope, id string) (*Claim, error)
 	List(ctx context.Context, scope contracts.TenantScope, limit int, afterCreatedAt, afterID string) ([]Claim, error)
 	Update(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64, input Input) (*Claim, error)
+	Submit(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64, payerRef string) (int64, error)
+	Decide(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64, decision Decision, approvedMinor *int64, payerRef string) (int64, error)
+	Void(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64) (int64, error)
 	GetDiagnoses(ctx context.Context, scope contracts.TenantScope, id string) (*DiagnosisSet, error)
 	ReplaceDiagnoses(ctx context.Context, q postgres.Querier, scope contracts.TenantScope, id string, version int64, input []DiagnosisInput) (*DiagnosisSet, error)
 }
@@ -52,6 +56,22 @@ type diagnosisPayload struct {
 type diagnosisSetPayload struct {
 	Diagnoses []diagnosisPayload `json:"diagnoses"`
 }
+
+// submitPayload carries the optional payer reference a submission may record.
+type submitPayload struct {
+	PayerClaimRef string `json:"payer_claim_ref"`
+}
+
+// decisionPayload carries the payer's adjudication. A nil approved_minor
+// distinguishes an absent amount from an explicit zero.
+type decisionPayload struct {
+	Decision      string `json:"decision"`
+	ApprovedMinor *int64 `json:"approved_minor"`
+	PayerClaimRef string `json:"payer_claim_ref"`
+}
+
+// voidPayload accepts an empty object; void carries no request members.
+type voidPayload struct{}
 
 type claimSummaryBody struct {
 	ID             string     `json:"id"`
@@ -215,6 +235,9 @@ func claimRoutes(api claimAPI, shell *httpapi.Shell) []contracts.Route {
 		{Method: http.MethodPost, Pattern: claimRoute, Permission: "claims.claim.write", Idempotency: contracts.IdempotencyMoney, Handler: handleCreateClaim(api, shell)},
 		{Method: http.MethodGet, Pattern: claimRoute + "/{id}", Permission: "claims.claim.read", Handler: handleGetClaim(api)},
 		{Method: http.MethodPut, Pattern: claimRoute + "/{id}", Permission: "claims.claim.write", Handler: handleUpdateClaim(api, shell)},
+		{Method: http.MethodPost, Pattern: claimRoute + "/{id}/submit", Permission: "claims.claim.write", Idempotency: contracts.IdempotencyMoney, Handler: handleSubmitClaim(api, shell)},
+		{Method: http.MethodPost, Pattern: claimRoute + "/{id}/decision", Permission: "claims.claim.write", Idempotency: contracts.IdempotencyMoney, Handler: handleDecideClaim(api, shell)},
+		{Method: http.MethodPost, Pattern: claimRoute + "/{id}/void", Permission: "claims.claim.write", Idempotency: contracts.IdempotencyMoney, Handler: handleVoidClaim(api, shell)},
 		{Method: http.MethodGet, Pattern: claimRoute + "/{id}/diagnoses", Permission: "claims.diagnosis.read", Handler: handleGetClaimDiagnoses(api)},
 		{Method: http.MethodPut, Pattern: claimRoute + "/{id}/diagnoses", Permission: "claims.diagnosis.write", Handler: handleReplaceClaimDiagnoses(api, shell)},
 	}
@@ -331,6 +354,107 @@ func handleUpdateClaim(api claimAPI, shell *httpapi.Shell) http.Handler {
 				return httpapi.Result{}, err
 			}
 			return httpapi.Result{Status: http.StatusOK, Body: toClaimBody(updated), Version: updated.Version}, nil
+		})
+	})
+}
+
+// ifMatchVersion maps the shell precondition failures onto their transport
+// statuses. A transition parses If-Match inside the idempotent command, so the
+// idempotency-key and replay checks still run first.
+func ifMatchVersion(r *http.Request) (int64, error) {
+	version, err := httpapi.IfMatchVersion(r)
+	if errors.Is(err, httpapi.ErrPreconditionRequired) {
+		return 0, &httpapi.TransportError{Status: http.StatusPreconditionRequired, Code: "http.precondition_required", Detail: "If-Match is required for this request."}
+	}
+	if err != nil {
+		return 0, &httpapi.TransportError{Status: http.StatusBadRequest, Code: "http.precondition_invalid", Detail: "If-Match must carry a row version."}
+	}
+	return version, nil
+}
+
+// decodeOptionalBody parses a transition body when one was sent; submit and void
+// accept an empty body.
+func decodeOptionalBody(body []byte, target any) error {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return nil
+	}
+	return httpapi.DecodeBody(body, target)
+}
+
+func handleSubmitClaim(api claimAPI, shell *httpapi.Shell) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scope, ok, err := scopeOf(r)
+		if !ok {
+			httpapi.WriteProblem(w, r, err)
+			return
+		}
+		id := r.PathValue("id")
+		shell.RunIdempotent(w, r, func(ctx context.Context, q postgres.Querier, body []byte) (httpapi.Result, error) {
+			version, err := ifMatchVersion(r)
+			if err != nil {
+				return httpapi.Result{}, err
+			}
+			var payload submitPayload
+			if err := decodeOptionalBody(body, &payload); err != nil {
+				return httpapi.Result{}, err
+			}
+			submitted, err := api.Submit(ctx, q, scope, id, version, payload.PayerClaimRef)
+			if err != nil {
+				return httpapi.Result{}, err
+			}
+			return httpapi.Result{Status: http.StatusOK, Version: submitted}, nil
+		})
+	})
+}
+
+func handleDecideClaim(api claimAPI, shell *httpapi.Shell) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scope, ok, err := scopeOf(r)
+		if !ok {
+			httpapi.WriteProblem(w, r, err)
+			return
+		}
+		id := r.PathValue("id")
+		shell.RunIdempotent(w, r, func(ctx context.Context, q postgres.Querier, body []byte) (httpapi.Result, error) {
+			version, err := ifMatchVersion(r)
+			if err != nil {
+				return httpapi.Result{}, err
+			}
+			var payload decisionPayload
+			if err := httpapi.DecodeBody(body, &payload); err != nil {
+				return httpapi.Result{}, err
+			}
+			decided, err := api.Decide(ctx, q, scope, id, version, Decision(payload.Decision), payload.ApprovedMinor, payload.PayerClaimRef)
+			if err != nil {
+				return httpapi.Result{}, err
+			}
+			return httpapi.Result{Status: http.StatusOK, Version: decided}, nil
+		})
+	})
+}
+
+func handleVoidClaim(api claimAPI, shell *httpapi.Shell) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		scope, ok, err := scopeOf(r)
+		if !ok {
+			httpapi.WriteProblem(w, r, err)
+			return
+		}
+		id := r.PathValue("id")
+		shell.RunIdempotent(w, r, func(ctx context.Context, q postgres.Querier, body []byte) (httpapi.Result, error) {
+			version, err := ifMatchVersion(r)
+			if err != nil {
+				return httpapi.Result{}, err
+			}
+			var payload voidPayload
+			if err := decodeOptionalBody(body, &payload); err != nil {
+				return httpapi.Result{}, err
+			}
+			voided, err := api.Void(ctx, q, scope, id, version)
+			if err != nil {
+				return httpapi.Result{}, err
+			}
+			return httpapi.Result{Status: http.StatusNoContent, Version: voided}, nil
 		})
 	})
 }
