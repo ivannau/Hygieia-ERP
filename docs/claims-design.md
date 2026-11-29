@@ -254,7 +254,6 @@ Declared codes, no `storage.*`, no driver text, no diagnosis codes in problem de
 | `claims.claim.version_conflict` | 412 | `If-Match` no longer current |
 | `claims.claim.status_conflict` | 409 | Mutation not allowed in this state, at the current version |
 | `claims.claim.write_conflict` | 409 | A create or update collided with an existing claim or line identifier |
-| `claims.claim.unavailable` | 503 | A claim write could not reach the database; retry later |
 | `claims.claim.payer_reference_conflict` | 409 | Duplicate payer claim reference |
 | `claims.claim.validation_failed` | 422 | One or more invalid fields with JSON pointers |
 | `claims.claim.currency_mismatch` | 422 | A line currency differs from the header |
@@ -275,7 +274,7 @@ Declared codes, no `storage.*`, no driver text, no diagnosis codes in problem de
 - `docs/topology.md`: the Claims row is `authoritative (\`claims\`)`; the claim data-class paragraph states what is implemented (claim header and lines, submission, adjudication, void, coded diagnoses behind `claims.diagnosis.read`/`claims.diagnosis.write`, `policy.AllowAll` today) and what remains planned (named-role policy, connector, retention).
 - `contracts/`, `cmd/check-rules`, `docs/rules.md`, `tools/deps.allow`, and the `verify` target do not change. No new Go dependency.
 - The registry's `business` allowlist does not change because every claim POST uses the `money` class (A4).
-- `postgres.IsUniqueViolation` exists beside the timeout predicates. Draft writes keep the adapter's non-retryable classifications inside the module: unique collisions map to `ErrWriteConflict` (`claims.claim.write_conflict`), database check and foreign-key violations map to `ErrValidation`, exhausted retries map to `ErrUnavailable` (`claims.claim.unavailable`), and no non-retryable `storage.*` code reaches the transport. Serialization failures and deadlocks pass through unchanged so `postgres.TxManager` retries them; when that retry budget is exhausted the manager returns the platform's `service.unavailable` (503) with the driver cause wrapped for logs, so no `storage.*` code is client-visible. The submit and decision transitions map the payer-reference index to `ErrPayerReferenceConflict`.
+- `postgres.IsUniqueViolation` exists beside the timeout predicates. Draft writes keep the adapter's non-retryable classifications inside the module: unique collisions map to `ErrWriteConflict` (`claims.claim.write_conflict`), database check and foreign-key violations map to `ErrValidation`, and no non-retryable `storage.*` code reaches the transport. Serialization failures and deadlocks pass through unchanged so `postgres.TxManager` retries them; when that retry budget is exhausted the manager returns the platform's `service.unavailable` (503) with the driver cause wrapped for logs, so there is no claims-specific 503 code and no `storage.*` code is client-visible. The submit and decision transitions map the payer-reference index to `ErrPayerReferenceConflict`.
 - No events and no background work: `Subscriptions` empty, `Start`/`Stop` no-ops.
 
 ## 7. Tests

@@ -186,17 +186,6 @@ func TestValidateClaim(t *testing.T) {
 	}
 }
 
-func TestValidateClaimLeavesDiagnosesToTheirOwnEndpoint(t *testing.T) {
-	claim := claimFixture()
-	claim.Diagnoses = []ClaimDiagnosis{
-		{System: "ICD-10", Code: "A09", Primary: true},
-		{System: "ICD-10", Code: "E86", Primary: true},
-	}
-	if err := ValidateClaim(claim); err != nil {
-		t.Fatalf("claim body rejected for a diagnosis field written by another endpoint: %v", err)
-	}
-}
-
 func TestValidateDiagnoses(t *testing.T) {
 	valid := []ClaimDiagnosis{
 		{System: "ICD-10", Code: "A09", Sequence: 1, Primary: true},

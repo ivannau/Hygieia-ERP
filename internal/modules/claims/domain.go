@@ -62,9 +62,9 @@ func (d Decision) Status() Status {
 	return ""
 }
 
-// Claim is one aggregate: a header, its lines, and its coded diagnoses. Every
-// write loads and mutates it inside one transaction owned by the HTTP shell; the
-// module never opens a transaction.
+// Claim is one aggregate: a header and its lines. Every write loads and mutates
+// it inside one transaction owned by the HTTP shell; the module never opens a
+// transaction.
 type Claim struct {
 	ID             string
 	Version        int64
@@ -85,7 +85,6 @@ type Claim struct {
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
 	Lines          []ClaimLine
-	Diagnoses      []ClaimDiagnosis
 }
 
 // ClaimLine is one coded billable item on a claim. Amounts are integer minor

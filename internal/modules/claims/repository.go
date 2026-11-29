@@ -412,9 +412,8 @@ func (r *Repository) insertLines(ctx context.Context, q postgres.Querier, claim 
 // mapWriteError keeps a write failure inside the declared claim error set: no
 // storage.* code may leave the repository. Retryable driver failures are the
 // exception and must pass through untouched so postgres.TxManager.Run can
-// retry them. Unique violations are collisions, check and foreign-key
-// violations mean the write was invalid, and an unavailable adapter is
-// retryable later.
+// retry them. Unique violations are collisions, and check and foreign-key
+// violations mean the write was invalid.
 func mapWriteError(err error) error {
 	if postgres.Retryable(err) {
 		return err
@@ -432,8 +431,6 @@ func mapWriteError(err error) error {
 		return ErrValidation
 	case errs.KindConflict:
 		return ErrWriteConflict
-	case errs.KindUnavailable:
-		return ErrUnavailable
 	default:
 		return ErrWriteConflict
 	}

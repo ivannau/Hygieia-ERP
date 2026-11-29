@@ -66,13 +66,3 @@ func TestMapWriteErrorHidesStorageCodes(t *testing.T) {
 		})
 	}
 }
-
-func TestErrUnavailableCarriesTheDeclaredCode(t *testing.T) {
-	if got := errs.KindOf(ErrUnavailable); got != errs.KindUnavailable {
-		t.Fatalf("kind = %s, want unavailable", got)
-	}
-	var classified *errs.Error
-	if !errors.As(ErrUnavailable, &classified) || classified.Code != "claims.claim.unavailable" {
-		t.Fatalf("code = %v, want claims.claim.unavailable", classified)
-	}
-}

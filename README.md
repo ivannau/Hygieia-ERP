@@ -132,11 +132,11 @@ wired: `X-Dev-Subject`, `X-Dev-Roles`, `X-Dev-Company`, `X-Dev-Facility`.
 
 The module graph, HTTP shell with the permission gate, migration planner, and
 money/temporal primitives are in place. A PostgreSQL adapter (pool, transaction
-manager, error mapping, retry of serialization failures) backs the `org` and
-`party` repositories, whose endpoints persist with optimistic concurrency and
-`ETag`/`If-Match`. The `claims` module serves draft claims, coded lines,
-permission-gated diagnosis codes, submission, and adjudication; payment posting
-and a payer connector remain planned.
+manager, error mapping, retry of serialization failures) backs the `org`,
+`party`, and `claims` repositories, whose endpoints persist with optimistic
+concurrency and `ETag`/`If-Match`. The `claims` module serves draft claims, coded
+lines, permission-gated diagnosis codes, submission, and adjudication; payment
+posting and a payer connector remain planned.
 
 `/api/v1` answers failures with RFC 9457 `application/problem+json` and success
 with the resource itself; collections are `{items, next_cursor}` with keyset

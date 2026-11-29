@@ -457,9 +457,6 @@ func TestDiagnosisReplaceAndGet(t *testing.T) {
 	if aggregate.Version != 2 {
 		t.Fatalf("claim version = %d, want 2", aggregate.Version)
 	}
-	if len(aggregate.Diagnoses) != 0 {
-		t.Fatalf("claim aggregate carries diagnoses: %+v", aggregate.Diagnoses)
-	}
 
 	second := newDiagnosisSet(true, "Z00")
 	version, err = repository.ReplaceDiagnoses(ctx, pool.Querier(), diagnosisGuard(claim, 2), second)

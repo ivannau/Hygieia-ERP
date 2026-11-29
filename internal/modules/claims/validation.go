@@ -117,6 +117,9 @@ func ValidateSubmission(claim Claim, hasPrimaryDiagnosis bool) error {
 // amount within the claimed total, and rejected carries none. It reports the
 // offending request member as a JSON pointer. It is pure: no I/O and no clock.
 func ValidateDecision(claim Claim, decision Decision, approvedMinor *int64) error {
+	if !decision.Valid() {
+		return errs.WithFields(ErrValidation, errs.Field{Pointer: "/decision", Code: "claims.claim.decision_invalid"})
+	}
 	switch decision {
 	case DecisionAccepted:
 		if approvedMinor == nil {
@@ -132,8 +135,6 @@ func ValidateDecision(claim Claim, decision Decision, approvedMinor *int64) erro
 		if approvedMinor != nil {
 			return errs.WithFields(ErrValidation, errs.Field{Pointer: "/approved_minor", Code: "claims.claim.approved_not_allowed"})
 		}
-	default:
-		return errs.WithFields(ErrValidation, errs.Field{Pointer: "/decision", Code: "claims.claim.decision_invalid"})
 	}
 	return nil
 }
@@ -142,6 +143,9 @@ func ValidateDecision(claim Claim, decision Decision, approvedMinor *int64) erro
 // another. A draft may be submitted or voided, a submitted claim may be accepted
 // or rejected, and accepted, rejected, and void are terminal.
 func CanTransition(from, to Status) bool {
+	if !from.Valid() || !to.Valid() {
+		return false
+	}
 	switch from {
 	case StatusDraft:
 		return to == StatusSubmitted || to == StatusVoid
